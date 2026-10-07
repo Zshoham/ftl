@@ -1,0 +1,144 @@
+# ftlbench
+
+`ftlbench` benchmarks and compares file-transfer protocols under controlled network conditions.
+
+An experiment document names a set of generated files, a set of candidate protocol configurations and the link between sender and receiver (rate, one-way latency, loss and queue size in each direction). `ftlbench run` transfers the files with every candidate's real implementation, repeatedly, each trial in fresh Linux network namespaces with `tc netem` shaping the link, captures both ends of the link, verifies every received file by SHA-256, and writes the raw results, statistics and a self-contained HTML report.
+
+Protocols are plugins. The default set in `protocols/` (HTTP, rsync, SCP, FTP, three UDP reliability strategies, and Sprint) is installed alongside ftlbench and registers the same way any other protocol package does; your own protocols can live anywhere (see [Protocols](#protocols)).
+
+## Requirements
+
+- Linux with unprivileged user and network namespaces, and `unshare`, `ip`, `tc`, `tcpdump`, `ethtool` and `sh` on `PATH`.
+- Python 3.11 or newer.
+- rsync and SCP candidates additionally need `ssh`, `scp`, `rsync` and `ssh-keygen`; FTP, rsync and SCP receivers need the `lab` extra (`paramiko`, `pyftpdlib`).
+
+```bash
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[lab]'   # ftlbench and the default protocol set
+```
+
+The Python extra does not install the operating-system commands; install those with the host package manager (or use the included `devenv.nix`).
+
+## Quick start
+
+```bash
+ftlbench run --experiment configs/lan.json --output results/lan
+```
+
+Each finished trial prints one progress line; the command ends with the path of `results/lan/report.html`. The output directory must not exist, and the command exits nonzero if any trial failed.
+
+## Scenarios
+
+`configs/` holds five scenarios. Every one runs all eight default protocols, so each answers "which protocol suits this kind of transfer". Four share one mixed workload, 1,900,544 B in 14 files (a 1 MiB archive, four 200 KiB photos, eight 4 KiB notes and an empty file), so they compare the same transfer across networks; the fifth changes the workload instead.
+
+| Config | Scenario | Forward / reverse link | Latency (one way) | Loss | Run time |
+|---|---|---|---|---|---|
+| `lan.json` | baseline: protocol and CPU overhead on a fast, clean network | 12,500,000 / 12,500,000 B/s | 0.5 ms | 0% | ~2 min |
+| `broadband.json` | upload over a home connection | 1,250,000 / 6,250,000 B/s | 15 ms | 0.1% | ~5 min |
+| `lossy-radio.json` | heavy random loss | 1,000,000 / 250,000 B/s | 40 ms | 3% | ~15 min |
+| `long-haul.json` | long-delay satellite path with a very narrow return channel | 4,000,000 / 8,750 B/s | 300 ms | 1% | ~20 min |
+| `small-files.json` | per-file cost: 25 passes of six files from 0 to 64 KiB (2,726,400 B in 150 files) | 2,500,000 / 2,500,000 B/s | 25 ms | 0.01% | ~10 min |
+
+Run times are estimated from one measured repetition of each scenario on one host, in which every trial verified except one: on `long-haul.json` stop-and-wait needs a 600 ms round trip per 1,200-byte datagram and cannot deliver the workload within the 180 s timeout, so it is recorded as a timeout. That failure is the scenario's point, not a fault.
+
+The datagram protocols have no congestion control, so each scenario tunes them to its link. The reliable family (stop-and-wait, selective repeat, BSR) sends 1,200-byte payloads at about 95% of the forward rate, keeps its feedback within the return channel (4,000 B/s on `long-haul.json`) and uses a retry timeout above the round trip. Sprint is paced at the forward rate and uses single-frame datagrams (`payload_bytes` 1437) on the lossy links, where losing one of eight fragments would lose a whole datagram. The TCP protocols run with their defaults. Copy a config and change its `network` to explore other conditions; retune the datagram protocols when you do.
+
+## Experiment documents
+
+```json
+{
+  "$schema": "../schemas/experiment.schema.json",
+  "schema_version": 3,
+  "name": "Reliable strategies over a constrained link",
+  "seed": 42,
+  "repetitions": 3,
+  "timeout_s": 30,
+  "workload": {
+    "files": [
+      {"path": "payload.bin", "size_bytes": 262144},
+      {"path": "small/empty", "size_bytes": 0}
+    ]
+  },
+  "candidates": [
+    {"name": "bsr-1k", "protocol": "bsr", "settings": {"payload_bytes": 1024, "retry_timeout_s": 1}},
+    {"name": "rsync", "protocol": "rsync", "settings": {}}
+  ],
+  "network": {
+    "forward": {"rate_Bps": 1000000, "latency_ms": 20, "loss_percent": 0.1, "queue_packets": 1000},
+    "reverse": {"rate_Bps": 125000, "latency_ms": 20, "loss_percent": 0.1, "queue_packets": 1000}
+  },
+  "analysis": {"confidence": 0.95, "resamples": 2000, "seed": 0}
+}
+```
+
+An optional top-level `"protocols": ["../my_protocols/proto.py", "my_package.protocols"]` loads further protocol modules by path (relative to the experiment file) or module name, in addition to the installed ones.
+
+- `schema_version` must be `3`. Unknown keys anywhere are rejected before any output exists.
+- Candidate `name` values are result labels and must be unique; `protocol` selects a discovered protocol; `settings` are that protocol's tunable settings (`ftlbench protocols` lists them).
+- Workload paths are relative POSIX paths. Absolute paths, `.`/`..`, backslashes, control characters, duplicates and file/directory overlaps are rejected.
+- File bytes are generated deterministically from the experiment seed, path and block index, so every candidate receives identical content.
+- Optional `workload.passes` (default 1) offers the file set that many times in one protocol session, pass N under `pass-N/` (zero-padded, e.g. `pass-07/small/empty`) with its own content. Setup and teardown are paid once, so longer runs measure steady-state behavior, including repeated small files, instead of connection setup.
+- `rate_Bps` is bytes per second, `latency_ms` one-way delay, `loss_percent` packet loss and `queue_packets` the queue capacity of that direction. Omitted fields default to 1,000,000 B/s, 20 ms, 0% loss and 1,000 packets.
+- `timeout_s` (default 60) bounds one candidate transfer. Every repetition runs each candidate once, in an order shuffled from the seed.
+
+The `$schema` property enables editor and `check-jsonschema` validation:
+
+```bash
+check-jsonschema --schemafile schemas/experiment.schema.json configs/*.json
+```
+
+`schemas/protocols/` is generated from the default protocol set by `ftlbench schema --module protocols`; runtime validation uses the same declarations and is authoritative for protocols from other modules.
+
+## Protocols
+
+ftlbench discovers protocol modules (any module exporting `PROTOCOLS`) from installed packages' `ftlbench.protocols` entry points and from an experiment's `protocols` list. The default set:
+
+| Protocol | Implementation |
+|---|---|
+| `http` | HTTP PUT over one keep-alive connection to a streaming sink |
+| `rsync` | the real `rsync` client over `ssh` against a Paramiko server running `rsync --server` |
+| `scp` | the real `scp -O` (legacy protocol) client against the same server running `scp -t` |
+| `ftp` | Python `ftplib` against `pyftpdlib`, passive mode, one data connection per file |
+| `stop-and-wait`, `selective-repeat`, `bsr` | authenticated UDP transfer with durable publication; one reliability strategy each (BSR: batched selective repeat with range ACKs); settings `reliable-options` |
+| `sprint` | one paced, authenticated UDP stream of the whole file set, repaired from sparse receiver loss reports; settings `sprint-options` |
+
+`ftlbench protocols` lists every discovered protocol, the module that defines it, its settings and its lab receiver (`--load PATH` adds an unpackaged module, `--json` adds ports, required tools and Python modules). Sprint paces at a fixed `rate_Bps` without congestion control, so the rate must match the bottleneck, and its default datagrams span eight IPv4 fragments, which suits low-loss links only; [docs/sprint.md](docs/sprint.md) describes the protocol and how to tune it.
+
+## Results
+
+Every run directory contains:
+
+- `experiment.json`: the normalized, complete experiment, including the modules that defined its candidates' protocols; `workload.json`: every generated file with its SHA-256.
+- `manifest.json`: creation time, kernel, Python, tool and library versions, source hashes, reproduction command and measurement caveats; `source/`: the exact ftlbench package and every protocol module the candidates used, so `PYTHONPATH=source ftlbench run --experiment experiment.json ...` reproduces the setup from the run directory; `requirements.txt`: dependency versions.
+- `results.jsonl` (appended as trials finish), `results.json`, `results.csv`: one row per trial.
+- `statistics.json`, `summaries.csv`, `comparisons.csv`: per-candidate summaries (mean, bootstrap interval, median, quartiles, outlier trials, per-trial observations) and matched-trial differences between candidates; `summary.json`: planned and completed trials and any abort reason.
+- `report.html`: the self-contained report.
+- `trials/NNNN-<candidate>/`: logs, exact shaping commands (`shaping.log`), `tc` qdisc state of each direction, environment facts, the received files (`receiver/`), `traffic.pcap` (sender end), `receiver.pcap` (receiver end) and `timeline.json`.
+
+Each trial's receiver writes into `receiver/`, which the lab creates empty. A second empty directory on the same filesystem, `receiver-scratch/`, is the receiver's own space for staging files before publishing them by rename and for any protocol state; the lab removes it after the trial. A trial verifies only if `receiver/` then holds exactly the offered files, with matching sizes and SHA-256 digests, and nothing else: no extra file, directory or symlink.
+
+Every row carries the candidate, protocol, a SHA-256 of its settings, trial, status, verification, `elapsed_s` (the upload adapter's wall time, excluding lab setup and verification), `delivered_bytes`, `goodput_Bps` (delivered bytes over elapsed time, verified trials only) and `error`; failed rows add `failure_phase` (`transfer`, `verify` or `infrastructure`). From the two captures each row adds:
+
+- `forward_wire_bytes`/`forward_frames` and `reverse_wire_bytes`/`reverse_frames`: what each side transmitted, before emulated loss, retransmissions included.
+- `*_lost_frames`/`*_lost_bytes`: frames one end sent that the other never received, cross-checked against netem's drop counters (`*_netem_drops`). `other_frames` counts captured frames that are not trial traffic and should be zero: IPv6 is disabled and ARP replaced by static neighbours in every namespace.
+- `setup_s` (first flow frame until 5% of forward bytes arrived), `bulk_s` (5% to 95%), `tail_s` (95% to the last flow frame) and `max_idle_gap_s`.
+- `forward_duplicate_bytes` and per-file time to delivery (`completion_mean_s`, `_p50_s`, `_p95_s`, `_p99_s`), from the protocol's goodput decoder: TCP payload deduplicated by sequence number (FTP counts only its data connections), BSR and Sprint file bytes without their framing.
+
+Protocols add declared telemetry as `proto.*` fields (for example `proto.repair_payload_bytes`). Metric names, units and meanings are defined once in `ftlbench/metrics.py`.
+
+The report opens with the configured conditions and a goodput distribution per candidate (every trial, quartiles, median, mean and interval), then per-file delivery times, each trial's setup, bulk and tail phases on a shared clock with an interactive timeline explorer, paired differences between candidates, wire overhead split into lost bytes, duplicate payload and framing, and per-direction frame loss. Trial records, the workload, provenance and method notes are in appendices. Only the timeline explorer needs JavaScript; it is inlined, so the report works offline.
+
+The captures contain real wire bytes. The FTP lab password is unique to one trial but readable in both captures because FTP is plaintext.
+
+## Writing a protocol
+
+A protocol module exports `PROTOCOLS`: entries pairing a real upload adapter with its lab receiver integration, declared settings and optional telemetry, built only from `ftlbench.api`. Name it in an experiment's `protocols` list, or package it with an `ftlbench.protocols` entry point. See [docs/adding-protocols.md](docs/adding-protocols.md).
+
+## Development
+
+```bash
+python -m unittest discover -s tests -t .                        # default suite
+FTLBENCH_TEST_LAB=1 python -m unittest tests.test_comparison_lab  # real namespaces, every protocol
+python -m ftlbench schema --module protocols --check               # generated schemas up to date
+```

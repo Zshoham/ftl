@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FTL Bench experiment",
+  "description": "An experiment accepted by `ftlbench run`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "workload", "candidates"],
+  "properties": {
+    "$schema": {"type": "string"},
+    "schema_version": {"const": 3},
+    "name": {
+      "type": "string",
+      "pattern": "\\S",
+      "default": "Protocol experiment"
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 1
+    },
+    "repetitions": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1
+    },
+    "timeout_s": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 60
+    },
+    "protocols": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "\\S"},
+      "description": "Protocol modules to load beyond the installed ones: dotted module names, or paths to a .py file or package directory relative to this file."
+    },
+    "workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files"],
+      "properties": {
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "size_bytes"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.{1,2}(?:/|$))[^\\u0000-\\u001f\\u007f]+$",
+                "description": "A canonical relative POSIX path. Runtime validation also rejects duplicate and overlapping file paths."
+              },
+              "size_bytes": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "passes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "How many times one trial offers the file set, in one protocol session. Above 1, pass N is offered under pass-N/ (zero-padded) with its own generated content."
+        }
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "protocols/candidate.schema.json"},
+      "description": "Candidate names must be unique; runtime validation enforces this."
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forward": {"$ref": "#/$defs/link"},
+        "reverse": {"$ref": "#/$defs/link"}
+      }
+    },
+    "analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1,
+          "default": 0.95
+        },
+        "resamples": {
+          "type": "integer",
+          "minimum": 100,
+          "default": 2000
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    }
+  },
+  "$defs": {
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rate_Bps": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1000000
+        },
+        "latency_ms": {
+          "type": "number",
+          "minimum": 0,
+          "default": 20
+        },
+        "loss_percent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 0
+        },
+        "queue_packets": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1000
+        }
+      }
+    }
+  }
+}

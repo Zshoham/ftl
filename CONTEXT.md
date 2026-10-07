@@ -1,0 +1,64 @@
+# FTL Bench
+
+A harness for benchmarking and comparing file-transfer protocols over emulated network links.
+
+## Language
+
+**FTL Bench**:
+The benchmark harness and repository, not a file-transfer protocol.
+_Avoid_: FTL protocol
+
+**BSR**:
+The custom authenticated UDP file-transfer protocol whose delivery model is batched selective repeat and whose completion means durable file publication.
+_Avoid_: FTL
+
+**Sprint**:
+The custom authenticated UDP protocol that sends the whole file set as one paced stream and repairs it from sparse receiver loss reports.
+
+**Protocol**:
+A set of wire-level behavior and transfer semantics, registered with a real upload adapter and its lab receiver.
+
+**Protocol module**:
+Any Python module that exports `PROTOCOLS`, built only from `ftlbench.api`. ftlbench finds protocol modules through the `ftlbench.protocols` entry-point group and an experiment's `protocols` list.
+_Avoid_: Built-in protocol
+
+**Default protocol set**:
+The protocol module `protocols` shipped in this repository; it registers like any other protocol module.
+
+**Implementation**:
+Executable software that speaks a protocol.
+
+**Candidate**:
+A named protocol configuration in an experiment.
+_Avoid_: Protocol, when referring to a configured variant
+
+**Lab**:
+The managed environment `ftlbench run` builds for every trial: sender, link and receiver network namespaces, `tc netem` shaping on the link, packet capture at both ends, an empty delivery directory and a scratch directory on the same filesystem for the receiver, and strict verification that the delivery directory holds exactly the offered files.
+
+**Lab integration**:
+The protocol-specific part of the lab for one protocol family: receiver port, real receiver, per-trial secrets, adapter endpoint options, goodput decoder, provenance and caveats. Declared on the protocol's registry entry.
+
+**Experiment**:
+A versioned plan for comparable trials: workload, network conditions, candidates, repetitions, timeout and analysis settings. Documents reference `schemas/experiment.schema.json`.
+
+**Scenario**:
+The experiment's name as recorded on every result row.
+
+**Trial**:
+One candidate's transfer of the whole workload to a fresh, empty receiver. Trials of one repetition share a trial label and seed across candidates.
+
+**Workload**:
+A fixed set of generated files offered in each trial, optionally repeated as several **passes** within one protocol session.
+
+**Result row**:
+One trial's observation: candidate, protocol, settings digest, scenario, trial, status, verification, elapsed time, delivered bytes, goodput, directional wire bytes, error, and the capture-derived metrics.
+
+**Goodput**:
+Transfer payload that reached the receiver for the first time, over time; retransmitted or duplicated bytes and, where the wire format allows, protocol overhead do not count. The per-trial `goodput_Bps` is a different, coarser figure: delivered file bytes over the adapter's elapsed time.
+_Avoid_: Forward rate (that is every wire byte)
+
+**Time to delivery**:
+How long after the adapter started a file became whole at its final path on the receiver.
+
+**Result artifacts**:
+`results.json`, `results.jsonl` and `results.csv` hold the same rows; `manifest.json` records the result schema and environment; `statistics.json` holds every number the report states.

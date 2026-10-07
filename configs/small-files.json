@@ -1,0 +1,33 @@
+{
+  "$schema": "../schemas/experiment.schema.json",
+  "schema_version": 3,
+  "name": "Many small files: 25 passes of 6 files over a 20 Mbit/s, 25 ms link",
+  "seed": 42,
+  "repetitions": 3,
+  "timeout_s": 300,
+  "workload": {
+    "files": [
+      {"path": "empty", "size_bytes": 0},
+      {"path": "tiny.txt", "size_bytes": 512},
+      {"path": "small.json", "size_bytes": 2048},
+      {"path": "page.html", "size_bytes": 8192},
+      {"path": "icon.png", "size_bytes": 32768},
+      {"path": "thumb.jpg", "size_bytes": 65536}
+    ],
+    "passes": 25
+  },
+  "candidates": [
+    {"name": "http", "protocol": "http", "settings": {}},
+    {"name": "rsync", "protocol": "rsync", "settings": {}},
+    {"name": "scp", "protocol": "scp", "settings": {}},
+    {"name": "ftp", "protocol": "ftp", "settings": {}},
+    {"name": "stop-and-wait", "protocol": "stop-and-wait", "settings": {"send_rate_Bps": 2400000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
+    {"name": "selective-repeat", "protocol": "selective-repeat", "settings": {"send_rate_Bps": 2400000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
+    {"name": "bsr", "protocol": "bsr", "settings": {"send_rate_Bps": 2400000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
+    {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 2500000}}
+  ],
+  "network": {
+    "forward": {"rate_Bps": 2500000, "latency_ms": 25, "loss_percent": 0.01, "queue_packets": 1000},
+    "reverse": {"rate_Bps": 2500000, "latency_ms": 25, "loss_percent": 0.01, "queue_packets": 1000}
+  }
+}

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ftlbench"
+version = "0.1.0"
+description = "Benchmark and compare file-transfer protocols over emulated network links"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+lab = ["paramiko>=3", "pyftpdlib>=2"]
+
+[project.scripts]
+ftlbench = "ftlbench.__main__:main"
+
+# The default protocol set registers like any third-party protocol package.
+[project.entry-points."ftlbench.protocols"]
+default = "protocols"
+
+[tool.setuptools.packages.find]
+include = ["ftlbench*", "protocols*"]
+
+[tool.setuptools.package-data]
+"ftlbench.reporting" = ["assets/*"]

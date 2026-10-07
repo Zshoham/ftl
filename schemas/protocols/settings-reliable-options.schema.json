@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Reliable datagram protocol options",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "send_rate_Bps": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 3800000
+    },
+    "feedback_rate_Bps": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 4000
+    },
+    "payload_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1200,
+      "default": 1024
+    },
+    "window_packets": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65536,
+      "default": 65536
+    },
+    "retry_timeout_s": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 10.0
+    },
+    "ack_interval_s": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 0.5
+    },
+    "ack_max_ranges": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64,
+      "default": 64
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "$schema": "../schemas/experiment.schema.json",
+  "schema_version": 3,
+  "name": "Long-haul satellite: 32 Mbit/s forward, 70 kbit/s back, 300 ms, 1% loss",
+  "seed": 42,
+  "repetitions": 3,
+  "timeout_s": 180,
+  "workload": {
+    "files": [
+      {"path": "archive/backup.tar", "size_bytes": 1048576},
+      {"path": "photos/img-1.jpg", "size_bytes": 204800},
+      {"path": "photos/img-2.jpg", "size_bytes": 204800},
+      {"path": "photos/img-3.jpg", "size_bytes": 204800},
+      {"path": "photos/img-4.jpg", "size_bytes": 204800},
+      {"path": "docs/note-1.txt", "size_bytes": 4096},
+      {"path": "docs/note-2.txt", "size_bytes": 4096},
+      {"path": "docs/note-3.txt", "size_bytes": 4096},
+      {"path": "docs/note-4.txt", "size_bytes": 4096},
+      {"path": "docs/note-5.txt", "size_bytes": 4096},
+      {"path": "docs/note-6.txt", "size_bytes": 4096},
+      {"path": "docs/note-7.txt", "size_bytes": 4096},
+      {"path": "docs/note-8.txt", "size_bytes": 4096},
+      {"path": "docs/empty", "size_bytes": 0}
+    ]
+  },
+  "candidates": [
+    {"name": "http", "protocol": "http", "settings": {}},
+    {"name": "rsync", "protocol": "rsync", "settings": {}},
+    {"name": "scp", "protocol": "scp", "settings": {}},
+    {"name": "ftp", "protocol": "ftp", "settings": {}},
+    {"name": "stop-and-wait", "protocol": "stop-and-wait", "settings": {"send_rate_Bps": 3800000, "feedback_rate_Bps": 4000, "payload_bytes": 1200, "retry_timeout_s": 3.0, "ack_interval_s": 0.5}},
+    {"name": "selective-repeat", "protocol": "selective-repeat", "settings": {"send_rate_Bps": 3800000, "feedback_rate_Bps": 4000, "payload_bytes": 1200, "retry_timeout_s": 3.0, "ack_interval_s": 0.5}},
+    {"name": "bsr", "protocol": "bsr", "settings": {"send_rate_Bps": 3800000, "feedback_rate_Bps": 4000, "payload_bytes": 1200, "retry_timeout_s": 3.0, "ack_interval_s": 0.5}},
+    {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 4000000, "payload_bytes": 1437, "ack_interval_s": 0.2}}
+  ],
+  "network": {
+    "forward": {"rate_Bps": 4000000, "latency_ms": 300, "loss_percent": 1, "queue_packets": 2000},
+    "reverse": {"rate_Bps": 8750, "latency_ms": 300, "loss_percent": 1, "queue_packets": 2000}
+  }
+}
