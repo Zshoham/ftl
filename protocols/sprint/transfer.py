@@ -91,7 +91,7 @@ class SprintOptions:
         return options
 
 
-def _address(text, *, bind=False):
+def parse_address(text, *, bind=False):
     try:
         host, port = text.rsplit(":", 1)
         number = int(port)
@@ -106,7 +106,7 @@ def _wire_bytes(datagram):
     return len(datagram) + wire.IP_UDP_BYTES
 
 
-class _SourceStream:
+class SourceStream:
     """Random access to the record stream of an ordered file list."""
 
     MAX_OPEN = 32
@@ -164,9 +164,9 @@ class Sender:
         self.deadline = time.monotonic() + timeout
         self.key = key
         self.options = options
-        self.peer = _address(to)
+        self.peer = parse_address(to)
         self.session = (int(time.time()) << 32) | secrets.randbits(32)
-        self.stream = _SourceStream(entries)
+        self.stream = SourceStream(entries)
         self.files = len(self.stream.records)
         self.count = -(-self.stream.length // options.payload_bytes)
         self.window = max(1, options.window_bytes // options.payload_bytes)
@@ -625,7 +625,7 @@ class Receiver:
         self.socket.close()
 
 
-def _walk(paths):
+def walk_sources(paths):
     for raw in paths:
         root = Path(os.path.abspath(raw))
         if root.is_symlink():
@@ -680,7 +680,7 @@ def main(argv=None):
             with os.fdopen(fd, "w") as stream:
                 stream.write(secrets.token_hex(32) + "\n")
         elif args.command == "receive":
-            receiver = Receiver(_address(args.bind, bind=True), args.output, wire.load_key(args.key_file),
+            receiver = Receiver(parse_address(args.bind, bind=True), args.output, wire.load_key(args.key_file),
                                 staging=args.staging, max_buffer_bytes=args.max_buffer_bytes,
                                 idle_timeout=args.idle_timeout)
             try:
@@ -691,7 +691,7 @@ def main(argv=None):
                 receiver.close()
         else:
             options = SprintOptions.from_mapping({item.name: getattr(args, item.name) for item in fields(SprintOptions)})
-            result = send(args.to, wire.load_key(args.key_file), list(_walk(args.paths)), options, args.timeout)
+            result = send(args.to, wire.load_key(args.key_file), list(walk_sources(args.paths)), options, args.timeout)
             print(json.dumps(result, sort_keys=True), flush=True)
         return 0
     except KeyboardInterrupt:
@@ -701,7 +701,8 @@ def main(argv=None):
         return 1
 
 
-__all__ = ["Receiver", "STAGING_DIR_NAME", "Sender", "SprintOptions", "TransferError", "main", "send"]
+__all__ = ["Receiver", "STAGING_DIR_NAME", "Sender", "SourceStream", "SprintOptions", "TransferError", "main",
+           "parse_address", "send", "walk_sources"]
 
 
 if __name__ == "__main__":

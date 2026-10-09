@@ -4,13 +4,13 @@
 
 An experiment document names a set of generated files, a set of candidate protocol configurations and the link between sender and receiver (rate, one-way latency, loss and queue size in each direction). `ftlbench run` transfers the files with every candidate's real implementation, repeatedly, each trial in fresh Linux network namespaces with `tc netem` shaping the link, captures both ends of the link, verifies every received file by SHA-256, and writes the raw results, statistics and a self-contained HTML report.
 
-Protocols are plugins. The default set in `protocols/` (HTTP, rsync, SCP, FTP, three UDP reliability strategies, and Sprint) is installed alongside ftlbench and registers the same way any other protocol package does; your own protocols can live anywhere (see [Protocols](#protocols)).
+Protocols are plugins. The default set in `protocols/` (HTTP, rsync, SCP, FTP, three UDP reliability strategies, Sprint and RaptorQ) is installed alongside ftlbench and registers the same way any other protocol package does; your own protocols can live anywhere (see [Protocols](#protocols)).
 
 ## Requirements
 
 - Linux with unprivileged user and network namespaces, and `unshare`, `ip`, `tc`, `tcpdump`, `ethtool` and `sh` on `PATH`.
 - Python 3.11 or newer.
-- rsync and SCP candidates additionally need `ssh`, `scp`, `rsync` and `ssh-keygen`; FTP, rsync and SCP receivers need the `lab` extra (`paramiko`, `pyftpdlib`).
+- rsync and SCP candidates additionally need `ssh`, `scp`, `rsync` and `ssh-keygen`; FTP, rsync and SCP receivers and both RaptorQ endpoints need the `lab` extra (`paramiko`, `pyftpdlib`, `raptorq`).
 
 ```bash
 python -m venv .venv
@@ -102,8 +102,9 @@ ftlbench discovers protocol modules (any module exporting `PROTOCOLS`) from inst
 | `ftp` | Python `ftplib` against `pyftpdlib`, passive mode, one data connection per file |
 | `stop-and-wait`, `selective-repeat`, `bsr` | authenticated UDP transfer with durable publication; one reliability strategy each (BSR: batched selective repeat with range ACKs); settings `reliable-options` |
 | `sprint` | one paced, authenticated UDP stream of the whole file set, repaired from sparse receiver loss reports; settings `sprint-options` |
+| `raptorq` | the same paced stream fountain-coded with RaptorQ (RFC 6330): repair symbols sized from the measured loss and round trip, topped up from per-block need reports; settings `raptorq-options` |
 
-`ftlbench protocols` lists every discovered protocol, the module that defines it, its settings and its lab receiver (`--load PATH` adds an unpackaged module, `--json` adds ports, required tools and Python modules). Sprint paces at a fixed `rate_Bps` without congestion control, so the rate must match the bottleneck, and its default datagrams span eight IPv4 fragments, which suits low-loss links only; [docs/sprint.md](docs/sprint.md) describes the protocol and how to tune it.
+`ftlbench protocols` lists every discovered protocol, the module that defines it, its settings and its lab receiver (`--load PATH` adds an unpackaged module, `--json` adds ports, required tools and Python modules). Sprint and RaptorQ pace at a fixed `rate_Bps` without congestion control, so the rate must match the bottleneck; Sprint's default datagrams span eight IPv4 fragments, which suits low-loss links only. [docs/sprint.md](docs/sprint.md) and [docs/raptorq.md](docs/raptorq.md) describe the protocols and how to tune them.
 
 ## Results
 
@@ -123,7 +124,7 @@ Every row carries the candidate, protocol, a SHA-256 of its settings, trial, sta
 - `forward_wire_bytes`/`forward_frames` and `reverse_wire_bytes`/`reverse_frames`: what each side transmitted, before emulated loss, retransmissions included.
 - `*_lost_frames`/`*_lost_bytes`: frames one end sent that the other never received, cross-checked against netem's drop counters (`*_netem_drops`). `other_frames` counts captured frames that are not trial traffic and should be zero: IPv6 is disabled and ARP replaced by static neighbours in every namespace.
 - `setup_s` (first flow frame until 5% of forward bytes arrived), `bulk_s` (5% to 95%), `tail_s` (95% to the last flow frame) and `max_idle_gap_s`.
-- `forward_duplicate_bytes` and per-file time to delivery (`completion_mean_s`, `_p50_s`, `_p95_s`, `_p99_s`), from the protocol's goodput decoder: TCP payload deduplicated by sequence number (FTP counts only its data connections), BSR and Sprint file bytes without their framing.
+- `forward_duplicate_bytes` and per-file time to delivery (`completion_mean_s`, `_p50_s`, `_p95_s`, `_p99_s`), from the protocol's goodput decoder: TCP payload deduplicated by sequence number (FTP counts only its data connections), BSR and Sprint file bytes without their framing, RaptorQ decoding progress (a block's n-th distinct symbol counts as its n-th symbol of file bytes until the block has K).
 
 Protocols add declared telemetry as `proto.*` fields (for example `proto.repair_payload_bytes`). Metric names, units and meanings are defined once in `ftlbench/metrics.py`.
 

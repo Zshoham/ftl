@@ -23,7 +23,8 @@
         "stop-and-wait",
         "selective-repeat",
         "bsr",
-        "sprint"
+        "sprint",
+        "raptorq"
       ]
     },
     "settings": {
@@ -155,6 +156,22 @@
         "properties": {
           "settings": {
             "$ref": "settings-sprint-options.schema.json"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "protocol": {
+            "const": "raptorq"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "settings": {
+            "$ref": "settings-raptorq-options.schema.json"
           }
         }
       }

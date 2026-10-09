@@ -31,7 +31,8 @@ class ComparisonLabTests(unittest.TestCase):
         return {"schema_version": 3, "seed": 17, "repetitions": 1, "timeout_s": 10,
                 "candidates": [
                     {"name": protocol, "protocol": protocol, "settings": {}}
-                    for protocol in ("http", "rsync", "scp", "ftp", "stop-and-wait", "selective-repeat", "bsr", "sprint")
+                    for protocol in ("http", "rsync", "scp", "ftp", "stop-and-wait", "selective-repeat", "bsr", "sprint",
+                                     "raptorq")
                 ],
                 "workload": {"files": [
                     {"path": "data.bin", "size_bytes": 8192},

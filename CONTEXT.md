@@ -15,6 +15,13 @@ _Avoid_: FTL
 **Sprint**:
 The custom authenticated UDP protocol that sends the whole file set as one paced stream and repairs it from sparse receiver loss reports.
 
+**RaptorQ**:
+The custom authenticated UDP protocol that sends Sprint's stream fountain-coded with RaptorQ (RFC 6330) and repairs it with fresh repair symbols sized from the measured loss and per-block need reports, never by retransmitting particular packets.
+
+**Symbol**:
+One fixed-size piece of a RaptorQ source block: a source symbol is stream bytes, a repair symbol is a coded combination; any K distinct symbols of a block rebuild it.
+_Avoid_: Packet, when meaning the coded unit
+
 **Protocol**:
 A set of wire-level behavior and transfer semantics, registered with a real upload adapter and its lab receiver.
 

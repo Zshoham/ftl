@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RaptorQ protocol options",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "rate_Bps": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1000000.0
+    },
+    "symbol_bytes": {
+      "type": "integer",
+      "minimum": 8,
+      "maximum": 65464,
+      "default": 1432
+    },
+    "max_block_symbols": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 56403,
+      "default": 1024
+    },
+    "window_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1099511627776,
+      "default": 67108864
+    },
+    "ack_interval_s": {
+      "type": "number",
+      "minimum": 0.001,
+      "maximum": 60,
+      "default": 0.1
+    },
+    "fsync": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}
