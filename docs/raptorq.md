@@ -47,3 +47,23 @@ python -m protocols.raptorq.transfer receive --bind 0.0.0.0:9200 --output receiv
 python -m protocols.raptorq.transfer send --to 192.0.2.1:9200 --key-file raptorq.key \
     --rate-Bps 1000000 outbox
 ```
+
+## Measured
+
+Median `elapsed_s` of every default protocol on the five `configs/` scenarios (one run on one host, 3 repetitions, 5 on `lan.json`; all trials verified except stop-and-wait's timeouts on `long-haul.json`):
+
+| Protocol | `lan` | `broadband` | `small-files` | `lossy-radio` | `long-haul` |
+|---|---:|---:|---:|---:|---:|
+| raptorq | 0.171 | 1.636 | 1.193 | **2.173** | **1.139** |
+| sprint | **0.166** | **1.623** | **1.182** | 2.184 | 1.764 |
+| bsr | 1.130 | 2.206 | 1.734 | 3.248 | 5.822 |
+| selective-repeat | 1.119 | 2.768 | 2.039 | 6.493 | 5.989 |
+| http | 0.226 | 2.395 | 9.836 | 17.487 | 40.164 |
+| rsync | 0.486 | 2.897 | 3.103 | 22.571 | 56.191 |
+| ftp | 0.249 | 3.761 | 36.667 | 17.270 | 67.818 |
+| scp | 0.588 | 3.908 | 22.028 | 25.049 | 76.969 |
+| stop-and-wait | 3.333 | 53.329 | 123.640 | 181.504 | timeout |
+
+On `long-haul.json` (600 ms round trip, 1% loss) RaptorQ finishes 35% sooner than Sprint and within 3% of the 1.11 s that serializing its wire bytes plus one round trip allow: its proactive repair covers the tail losses that cost Sprint further round trips, for 2.9% more forward wire bytes. On `lossy-radio.json` the two tie. On the clean and nearly clean links RaptorQ trails Sprint by 1–3%: the tail margin costs a few symbols and its framing is 4 bytes per datagram larger.
+
+[sprint-vs-raptorq.md](sprint-vs-raptorq.md) separates these effects with twelve single-variable experiments.

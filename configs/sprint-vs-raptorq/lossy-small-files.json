@@ -1,0 +1,28 @@
+{
+  "$schema": "../../schemas/experiment.schema.json",
+  "schema_version": 3,
+  "name": "Per-file delivery under loss: 25 passes of 6 small files, 20 Mbit/s, 25 ms, 3% loss",
+  "seed": 42,
+  "repetitions": 5,
+  "timeout_s": 120,
+  "workload": {
+    "files": [
+      {"path": "empty", "size_bytes": 0},
+      {"path": "tiny.txt", "size_bytes": 512},
+      {"path": "small.json", "size_bytes": 2048},
+      {"path": "page.html", "size_bytes": 8192},
+      {"path": "icon.png", "size_bytes": 32768},
+      {"path": "thumb.jpg", "size_bytes": 65536}
+    ],
+    "passes": 25
+  },
+  "candidates": [
+    {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 2500000, "payload_bytes": 1437}},
+    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 2500000}},
+    {"name": "raptorq-k128", "protocol": "raptorq", "settings": {"rate_Bps": 2500000, "max_block_symbols": 128}}
+  ],
+  "network": {
+    "forward": {"rate_Bps": 2500000, "latency_ms": 25, "loss_percent": 3, "queue_packets": 200},
+    "reverse": {"rate_Bps": 2500000, "latency_ms": 25, "loss_percent": 3, "queue_packets": 200}
+  }
+}

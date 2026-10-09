@@ -31,7 +31,8 @@
     {"name": "stop-and-wait", "protocol": "stop-and-wait", "settings": {"send_rate_Bps": 3800000, "feedback_rate_Bps": 4000, "payload_bytes": 1200, "retry_timeout_s": 3.0, "ack_interval_s": 0.5}},
     {"name": "selective-repeat", "protocol": "selective-repeat", "settings": {"send_rate_Bps": 3800000, "feedback_rate_Bps": 4000, "payload_bytes": 1200, "retry_timeout_s": 3.0, "ack_interval_s": 0.5}},
     {"name": "bsr", "protocol": "bsr", "settings": {"send_rate_Bps": 3800000, "feedback_rate_Bps": 4000, "payload_bytes": 1200, "retry_timeout_s": 3.0, "ack_interval_s": 0.5}},
-    {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 4000000, "payload_bytes": 1437, "ack_interval_s": 0.2}}
+    {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 4000000, "payload_bytes": 1437, "ack_interval_s": 0.2}},
+    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 4000000, "ack_interval_s": 0.2}}
   ],
   "network": {
     "forward": {"rate_Bps": 4000000, "latency_ms": 300, "loss_percent": 1, "queue_packets": 2000},

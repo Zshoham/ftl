@@ -1,0 +1,36 @@
+{
+  "$schema": "../../schemas/experiment.schema.json",
+  "schema_version": 3,
+  "name": "Mis-set rate: paced 30% above a 16 Mbit/s bottleneck with a 50-packet queue, no random loss",
+  "seed": 42,
+  "repetitions": 5,
+  "timeout_s": 120,
+  "workload": {
+    "files": [
+      {"path": "archive/backup.tar", "size_bytes": 1048576},
+      {"path": "photos/img-1.jpg", "size_bytes": 204800},
+      {"path": "photos/img-2.jpg", "size_bytes": 204800},
+      {"path": "photos/img-3.jpg", "size_bytes": 204800},
+      {"path": "photos/img-4.jpg", "size_bytes": 204800},
+      {"path": "docs/note-1.txt", "size_bytes": 4096},
+      {"path": "docs/note-2.txt", "size_bytes": 4096},
+      {"path": "docs/note-3.txt", "size_bytes": 4096},
+      {"path": "docs/note-4.txt", "size_bytes": 4096},
+      {"path": "docs/note-5.txt", "size_bytes": 4096},
+      {"path": "docs/note-6.txt", "size_bytes": 4096},
+      {"path": "docs/note-7.txt", "size_bytes": 4096},
+      {"path": "docs/note-8.txt", "size_bytes": 4096},
+      {"path": "docs/empty", "size_bytes": 0}
+    ]
+  },
+  "candidates": [
+    {"name": "sprint-exact", "protocol": "sprint", "settings": {"rate_Bps": 2000000, "payload_bytes": 1437}},
+    {"name": "raptorq-exact", "protocol": "raptorq", "settings": {"rate_Bps": 2000000}},
+    {"name": "sprint-over", "protocol": "sprint", "settings": {"rate_Bps": 2600000, "payload_bytes": 1437}},
+    {"name": "raptorq-over", "protocol": "raptorq", "settings": {"rate_Bps": 2600000}}
+  ],
+  "network": {
+    "forward": {"rate_Bps": 2000000, "latency_ms": 25, "loss_percent": 0, "queue_packets": 50},
+    "reverse": {"rate_Bps": 250000, "latency_ms": 25, "loss_percent": 0, "queue_packets": 50}
+  }
+}
