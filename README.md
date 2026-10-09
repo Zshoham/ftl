@@ -44,7 +44,7 @@ Run times are estimated from one measured repetition of each scenario on one hos
 
 The datagram protocols have no congestion control, so each scenario tunes them to its link. The reliable family (stop-and-wait, selective repeat, BSR) sends 1,200-byte payloads at about 95% of the forward rate, keeps its feedback within the return channel (4,000 B/s on `long-haul.json`) and uses a retry timeout above the round trip. Sprint and RaptorQ are paced at the forward rate; on the lossy links they use single-frame datagrams (Sprint `payload_bytes` 1437, RaptorQ's default 1,432-byte symbols), where losing one of eight fragments would lose a whole datagram, and on the others eight-fragment ones (Sprint's default, RaptorQ `symbol_bytes` 11792 with `max_block_symbols` 704). The TCP protocols run with their defaults. Copy a config and change its `network` to explore other conditions; retune the datagram protocols when you do.
 
-`configs/sprint-vs-raptorq/` holds twelve further experiments that run only Sprint and RaptorQ while varying one link property at a time: loss, round trip, feedback path, pacing error, small files under loss, and packet rate. [docs/sprint-vs-raptorq.md](docs/sprint-vs-raptorq.md) lists them with their measured results and what each shows.
+`configs/sprint-vs-raptorq/` holds twelve further experiments that run only Sprint and RaptorQ while varying one link property at a time: loss, round trip, feedback path, pacing error, small files under loss, and packet rate. [docs/sprint-vs-raptorq.md](docs/sprint-vs-raptorq.md) lists them with their measured results and what each shows; [docs/sprint-vs-raptorq-guide.html](docs/sprint-vs-raptorq-guide.html) is a self-contained visual guide to both protocols and these results.
 
 ## Experiment documents
 

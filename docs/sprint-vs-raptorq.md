@@ -1,5 +1,7 @@
 # Sprint versus RaptorQ
 
+A visual walkthrough of both protocols, with diagrams and charts of these results, is in [sprint-vs-raptorq-guide.html](sprint-vs-raptorq-guide.html).
+
 [Sprint](sprint.md) and [RaptorQ](raptorq.md) send the same paced record stream and differ only in how they repair it. Sprint retransmits the packets a loss report names. RaptorQ sends fresh fountain-coded repair symbols: for the measured loss up front, with an extra margin near the end of the transfer, and more when a block reports a shortfall. `configs/sprint-vs-raptorq/` holds twelve experiments that vary one link property at a time, so each one isolates a single strength or weakness:
 
 | Config | Varies | Link |
