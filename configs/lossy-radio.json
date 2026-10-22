@@ -21,7 +21,8 @@
       {"path": "docs/note-7.txt", "size_bytes": 4096},
       {"path": "docs/note-8.txt", "size_bytes": 4096},
       {"path": "docs/empty", "size_bytes": 0}
-    ]
+    ],
+    "arrivals": {"interval_s": 0.12860824, "stddev_s": 0.071449023, "size_scaled": true, "seed": 4}
   },
   "candidates": [
     {"name": "http", "protocol": "http", "settings": {}},
@@ -32,7 +33,7 @@
     {"name": "selective-repeat", "protocol": "selective-repeat", "settings": {"send_rate_Bps": 950000, "feedback_rate_Bps": 20000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
     {"name": "bsr", "protocol": "bsr", "settings": {"send_rate_Bps": 950000, "feedback_rate_Bps": 20000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
     {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 1000000, "payload_bytes": 1437}},
-    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 1000000}}
+    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 1000000, "symbol_bytes": 1416}}
   ],
   "network": {
     "forward": {"rate_Bps": 1000000, "latency_ms": 40, "loss_percent": 3, "queue_packets": 100},

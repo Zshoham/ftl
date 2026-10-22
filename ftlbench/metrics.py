@@ -91,7 +91,7 @@ METRICS: tuple[Metric, ...] = (
     Metric("forward_loss_ratio", "Forward frame loss", derive=_loss_ratio("forward")),
     # Share of the receiver's frames the link dropped. [ratio]
     Metric("reverse_loss_ratio", "Reverse frame loss", derive=_loss_ratio("reverse")),
-    # Mean per-file time from the adapter start until the whole file was visible at the receiver. [s]
+    # Mean per-file time from availability until the whole file was visible at the receiver. [s]
     Metric("completion_mean_s", "Mean time to delivery"),
     # 95th percentile of the per-file times to delivery inside one trial. [s]
     Metric("completion_p95_s", "Completion p95 time"),

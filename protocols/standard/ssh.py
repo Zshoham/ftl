@@ -1,6 +1,7 @@
 """Real rsync-over-SSH and legacy-SCP upload benchmark adapters."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import math
 import os
 import re
@@ -11,7 +12,8 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from ftlbench.api import Files, Options, stop_process
+from ftlbench.api import FileQueue, Files, Options, stop_process
+from .net import _ready_batches, _relative_parts
 
 _STDERR_LIMIT = 64 * 1024
 _STOP_GRACE_SECONDS = 0.25
@@ -150,17 +152,20 @@ def _run(
 
 
 def _prepare(
-    source: Path, options: Options, timeout: float
+    source: Path, options: Options, timeout: float, *,
+    deadline: float | None = None, transport_options: tuple[str, ...] = (),
 ) -> tuple[float, list[str], str, str, str, tuple[str, ...]]:
     if not isinstance(source, Path) or not source.is_dir():
         raise ValueError("source must be an existing directory")
-    deadline = _deadline(timeout)
+    if deadline is None:
+        deadline = _deadline(timeout)
     endpoint, remote_spec_host, port, known_hosts, identity_file, destination = _endpoint(options)
     ssh_options = _ssh_options(port, known_hosts, identity_file)
     # The isolated comparison lab supplies /dev/null so host SSH configuration
     # cannot change routing, ciphers, or connection sharing between repetitions.
     if "ssh_config" in options:
         ssh_options.extend(("-F", _required_string(options, "ssh_config")))
+    ssh_options.extend(transport_options)
     sensitive = tuple(value for value in (identity_file,) if value is not None)
     mkdir_command = f"mkdir -p -- {shlex.quote(destination)}"
     _run(
@@ -172,6 +177,88 @@ def _prepare(
     return deadline, ssh_options, remote_spec_host, destination, identity_file or "", sensitive
 
 
+
+@contextmanager
+def _stream_transport(source: Path, files: FileQueue, options: Options, timeout: float):
+    """One foreground ControlMaster; slaves must never fall back to fresh SSH."""
+    if not isinstance(source, Path) or not source.is_dir():
+        raise ValueError("source must be an existing directory")
+    deadline = min(_deadline(timeout), files.deadline)
+    endpoint, _, port, known_hosts, identity, _ = _endpoint(options)
+    master_options = _ssh_options(port, known_hosts, identity)
+    if "ssh_config" in options:
+        master_options.extend(("-F", _required_string(options, "ssh_config")))
+    with tempfile.TemporaryDirectory(prefix="ftl-ssh-") as directory, tempfile.TemporaryFile() as stderr:
+        control_path = str(Path(directory) / "control")
+        try:
+            master = subprocess.Popen(
+                ["ssh", "-M", "-N", "-o", "ControlPersist=no", "-S", control_path,
+                 *master_options, "--", endpoint],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                start_new_session=True,
+            )
+        except FileNotFoundError:
+            raise RuntimeError("required executable not found: ssh") from None
+        except OSError as error:
+            raise RuntimeError(f"could not start ssh: {error.strerror or error}") from None
+        try:
+            while not Path(control_path).exists():
+                status = master.poll()
+                if status is not None:
+                    detail = _read_stderr(stderr)
+                    if identity:
+                        detail = detail.replace(identity, "<redacted>")
+                    raise RuntimeError(f"SSH transport failed with exit status {status}: {detail}")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("SSH transport setup timed out")
+                time.sleep(min(0.01, remaining))
+            transport_options = (
+                "-o", f"ControlPath={shlex.quote(control_path)}",
+                "-o", "ControlMaster=no", "-o", "ProxyCommand=false",
+            )
+            yield _prepare(
+                source, options, timeout, deadline=deadline, transport_options=transport_options,
+            )
+        finally:
+            stop_process(master, term_timeout=_STOP_GRACE_SECONDS, group=True)
+
+
+def _upload_stream(source: Path, files: FileQueue, options: Options, timeout: float, *, scp: bool) -> None:
+    with _stream_transport(source, files, options, timeout) as prepared:
+        deadline, ssh_options, remote_host, destination, _, sensitive = prepared
+        leaf = PurePosixPath(destination).name
+        if scp and not leaf:
+            raise ValueError("SCP requires a dedicated destination directory, not /")
+        for ready in _ready_batches(files, deadline):
+            for entry in ready:
+                _relative_parts(entry.relative)
+            # Native tools take fixed inputs. Only stage this released batch;
+            # arrivals during a command accumulate for the next invocation.
+            # Keep hard-link staging on the workload filesystem, not /tmp.
+            with tempfile.TemporaryDirectory(prefix=".ftl-native-source-", dir=source) as container:
+                staged = Path(container) / (leaf if scp else "source")
+                staged.mkdir()
+                for entry in ready:
+                    path = staged / entry.relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    os.link(entry.path, path)
+                if scp:
+                    scp_options = ssh_options.copy()
+                    scp_options[scp_options.index("-p")] = "-P"
+                    remote_parent = str(PurePosixPath(destination).parent)
+                    arguments = [
+                        "scp", "-O", "-r", *scp_options, "--", str(staged),
+                        f"{remote_host}:{shlex.quote(remote_parent)}/",
+                    ]
+                else:
+                    arguments = [
+                        "rsync", "--archive", "--checksum", "--protect-args",
+                        "--rsh", shlex.join(["ssh", *ssh_options]), "--",
+                        f"{staged}/", f"{remote_host}:{destination}/",
+                    ]
+                _run(arguments, deadline, "SCP transfer" if scp else "rsync transfer", sensitive)
+
 def upload_rsync(source: Path, files: Files, options: Options, timeout: float) -> None:
     """Upload with rsync over SSH.
 
@@ -179,6 +266,9 @@ def upload_rsync(source: Path, files: Files, options: Options, timeout: float) -
     ``user``, ``identity_file`` and ``ssh_config`` are optional; ``port`` defaults to 22.
     ``--checksum`` compares content, not size and modification time.
     """
+    if isinstance(files, FileQueue):
+        _upload_stream(source, files, options, timeout, scp=False)
+        return
     del files  # The workload directory itself is rsync's authoritative input.
     deadline, ssh_options, remote_host, destination, _, sensitive = _prepare(
         source, options, timeout
@@ -212,6 +302,9 @@ def upload_scp(source: Path, files: Files, options: Options, timeout: float) -> 
     Legacy SCP cannot safely represent newline-containing names,
     so such workload names are rejected rather than renamed.
     """
+    if isinstance(files, FileQueue):
+        _upload_stream(source, files, options, timeout, scp=True)
+        return
     for entry in files:
         if "\n" in entry.relative or "\r" in entry.relative:
             raise ValueError("legacy SCP does not support newline-containing file names")

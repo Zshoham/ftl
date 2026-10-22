@@ -143,27 +143,32 @@ def from_captures(sender_capture: Path, receiver_capture: Path, *, sender_ip: st
     return {**document, "origin_epoch_s": origin / 1_000_000_000 if starts else None}
 
 
-def deliveries(offered_s: float, files: Iterable[tuple[str, int, float, float | None]]) -> dict:
+def deliveries(offered_s: float, files: Iterable[tuple[str, int, float, float | None]], *,
+               offered_by_file: Mapping[str, float] | None = None) -> dict:
     """The ``deliveries`` record of a timeline document, in seconds from its origin.
 
     ``offered_s`` is when the upload adapter started; each file is ``(path,
     size_bytes, delivered_s, first_sent_s)``, where ``delivered_s`` is when the
     whole file became visible at its final path and ``first_sent_s`` when the
     sender sent its first packet (``None`` when the protocol does not reveal it).
+    ``offered_by_file`` records scheduled availability on the same clock for
+    streaming workloads; without it every file is available at adapter start.
     """
     ordered = sorted(files, key=lambda item: (item[2], item[0]))
     return {"offered_s": offered_s, "files": [
-        {"path": path, "size_bytes": size, "delivered_s": delivered, "first_sent_s": first_sent}
+        {"path": path, "size_bytes": size, "delivered_s": delivered, "first_sent_s": first_sent,
+         **({"offered_s": offered_by_file[path]} if offered_by_file is not None else {})}
         for path, size, delivered, first_sent in ordered
     ]}
 
 
 def completion_metrics(record: Mapping[str, Any] | None) -> dict[str, float | None]:
-    """Mean and p50/p95/p99 of per-file time from adapter start to delivery, from a ``deliveries`` record."""
+    """Mean and p50/p95/p99 of per-file time from availability to delivery."""
     keys = ("completion_mean_s", "completion_p50_s", "completion_p95_s", "completion_p99_s")
     if not record or not record["files"]:
         return dict.fromkeys(keys)
-    times = sorted(item["delivered_s"] - record["offered_s"] for item in record["files"])
+    times = sorted(item["delivered_s"] - item.get("offered_s", record["offered_s"])
+                   for item in record["files"])
 
     def quantile(probability: float) -> float:
         position = (len(times) - 1) * probability

@@ -1,5 +1,6 @@
 """Real HTTP and BSR adapters against their lab receivers: integrity and failure boundaries."""
 import http.client
+import http.server
 from pathlib import Path
 import shutil
 import socket
@@ -9,6 +10,10 @@ import threading
 import time
 import unittest
 
+from unittest.mock import Mock, patch
+
+from ftlbench.api import FileQueue
+from protocols.standard.ssh import upload_rsync, upload_scp
 from ftlbench.experiments.runner import inventory, invoke, verify
 from protocols.bsr.benchmark import upload_bsr
 from protocols.standard.net import upload_http
@@ -20,6 +25,42 @@ def entries(source: Path):
 
 
 class BaselineTests(unittest.TestCase):
+    def test_http_stream_waits_for_arrivals_on_one_connection(self):
+        received = []
+
+        class Sink(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_PUT(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                received.append((self.path, body, time.monotonic(), self.client_address))
+                self.send_response(201)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory, http.server.HTTPServer(("127.0.0.1", 0), Sink) as server:
+            source = Path(directory)
+            (source / "first").write_bytes(b"one")
+            (source / "nested").mkdir()
+            (source / "nested/empty").write_bytes(b"")
+            offered = entries(source)
+            (source / "private").write_bytes(b"never offered")
+            queue = FileQueue(offered, [0, .15], 3)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                upload_http(source, queue, {"url": f"http://127.0.0.1:{server.server_port}"}, 3)
+            finally:
+                server.shutdown()
+                thread.join(3)
+            self.assertEqual([(name, body) for name, body, _, _ in received],
+                             [("/first", b"one"), ("/nested/empty", b"")])
+            self.assertGreaterEqual(received[1][2] - queue.started, .15)
+            self.assertEqual(received[0][3], received[1][3])
+
     def test_candidate_adapter_transfers_only_the_offered_files_not_source_siblings(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -134,6 +175,81 @@ class BaselineTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=3)
+
+
+class NativeStreamingTests(unittest.TestCase):
+    def test_native_batches_use_one_master_and_only_ready_files(self):
+        for upload, native in ((upload_rsync, "rsync"), (upload_scp, "scp")):
+            with self.subTest(protocol=native), tempfile.TemporaryDirectory() as directory:
+                source = Path(directory) / "source"
+                source.mkdir()
+                for name, body in (("a", b"a"), ("b", b""), ("c", b"c"), ("d", b"d")):
+                    path = source / "nested" / name
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_bytes(body)
+                offered = entries(source)
+                (source / "private").write_bytes(b"never offered")
+                clock = [0.0]
+                batches = []
+                deadlines = []
+                masters = []
+                master = Mock()
+                master.poll.return_value = None
+
+                def start(arguments, **kwargs):
+                    masters.append(arguments)
+                    Path(arguments[arguments.index("-S") + 1]).touch()
+                    return master
+
+                def command(arguments, deadline, stage, sensitive):
+                    deadlines.append(deadline)
+                    if arguments[0] == "ssh":
+                        self.assertIn("ControlMaster=no", arguments)
+                        self.assertIn("ProxyCommand=false", arguments)
+                        return
+                    self.assertEqual(arguments[0], native)
+                    staged = Path(arguments[-2])
+                    batches.append(sorted(path.relative_to(staged).as_posix()
+                                          for path in staged.rglob("*") if path.is_file()))
+                    self.assertIn("ControlMaster=no", " ".join(arguments))
+                    if len(batches) == 1:
+                        clock[0] = 3.0  # two arrivals accumulate during this native command
+
+                with patch("protocols.standard.ssh.time.monotonic", side_effect=lambda: clock[0]), \
+                     patch("protocols.standard.ssh.time.sleep", side_effect=lambda delay: clock.__setitem__(0, clock[0] + delay)), \
+                     patch("protocols.standard.ssh.subprocess.Popen", side_effect=start), \
+                     patch("protocols.standard.ssh._run", side_effect=command), \
+                     patch("protocols.standard.ssh.stop_process") as stop:
+                    queue = FileQueue(offered, [0, 1, 2, 4], 10, started=0)
+                    upload(source, queue, {"host": "host", "path": "/sink", "known_hosts": "/hosts"}, 20)
+                self.assertEqual(batches, [["nested/a"], ["nested/b", "nested/c"], ["nested/d"]])
+                self.assertEqual(len(masters), 1)
+                self.assertEqual(deadlines, [10, 10, 10, 10])
+                stop.assert_called_once_with(master, term_timeout=.25, group=True)
+
+    def test_native_idle_wait_obeys_shorter_adapter_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "data").write_bytes(b"data")
+            clock = [0.0]
+            master = Mock()
+            master.poll.return_value = None
+
+            def start(arguments, **kwargs):
+                Path(arguments[arguments.index("-S") + 1]).touch()
+                return master
+
+            with patch("protocols.standard.ssh.time.monotonic", side_effect=lambda: clock[0]), \
+                 patch("protocols.standard.ssh.time.sleep", side_effect=lambda delay: clock.__setitem__(0, clock[0] + delay)), \
+                 patch("protocols.standard.ssh.subprocess.Popen", side_effect=start), \
+                 patch("protocols.standard.ssh._run") as command, \
+                 patch("protocols.standard.ssh.stop_process") as stop:
+                with self.assertRaises(TimeoutError):
+                    upload_rsync(source, FileQueue(entries(source), [5], 10, started=0),
+                                 {"host": "host", "path": "/sink", "known_hosts": "/hosts"}, 1)
+            self.assertEqual(clock[0], 1)
+            self.assertEqual(command.call_count, 1)  # setup, never a future-file transfer
+            stop.assert_called_once_with(master, term_timeout=.25, group=True)
 
 
 if __name__ == "__main__":

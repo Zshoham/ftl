@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 
+from ftlbench.api import FileEntry, FileQueue
 from protocols.sprint import wire
 from protocols.sprint.transfer import Receiver, Sender, SprintOptions, TransferError, send
 
@@ -108,6 +109,108 @@ class SprintTransferTests(unittest.TestCase):
     def test_an_empty_file_set_completes(self):
         with tempfile.TemporaryDirectory() as directory, _Served(Path(directory) / "out") as address:
             self.assertEqual(send(address, KEY, [], SprintOptions(), 5)["completed_files"], 0)
+
+
+class SprintStreamingTests(unittest.TestCase):
+    def test_live_files_publish_across_idle_gap_and_overlap_with_loss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            contents = [b"early", bytes(range(256)) * 1200, b"overlap", b"late"]
+            entries = []
+            for index, data in enumerate(contents):
+                path = root / f"source{index}"
+                path.write_bytes(data)
+                entries.append(FileEntry(f"f{index}", path, len(data), ""))
+            served = _Served(root / "out")
+            original = served.receiver._datagram
+            dropped = set()
+
+            def lossy(datagram, peer, now):
+                kind, _, body = wire.open_datagram(KEY, datagram)
+                if kind == wire.DATA:
+                    sequence = wire.DATA_HEADER.unpack_from(body)[1]
+                    if sequence in (0, 20, 90) and sequence not in dropped:
+                        dropped.add(sequence)
+                        return
+                original(datagram, peer, now)
+
+            served.receiver._datagram = lossy
+            with served as address:
+                queue = FileQueue(entries, [0, 0.25, 0.3, 1.5], 8)
+                sender = Sender(address, KEY, queue,
+                                SprintOptions(rate_Bps=500_000, payload_bytes=700, ack_interval_s=0.02), 8)
+                overlap = []
+                arrivals = sender._arrivals
+
+                def observe():
+                    previous, cumulative = sender.count, sender.cumulative
+                    arrivals()
+                    if sender.files == 3 and not overlap:
+                        overlap.append(cumulative < previous)
+
+                sender._arrivals = observe
+                result, errors = [], []
+
+                def run():
+                    try:
+                        result.append(sender.run())
+                    except BaseException as exc:
+                        errors.append(exc)
+
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                try:
+                    until = time.monotonic() + 1
+                    while not (root / "out/f0").exists() and time.monotonic() < until:
+                        time.sleep(0.005)
+                    self.assertEqual((root / "out/f0").read_bytes(), contents[0])
+                    self.assertFalse(queue.closed)
+                    self.assertTrue(thread.is_alive())
+                    self.assertFalse((root / "out/f3").exists())
+                finally:
+                    thread.join(10)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(errors, [])
+                self.assertEqual(overlap, [True])
+                self.assertEqual(result[0]["completed_files"], 4)
+                self.assertGreater(result[0]["repair_payload_bytes"], 0)
+                self.assertEqual(_tree(root / "out"), {f"f{i}": data for i, data in enumerate(contents)})
+                self.assertEqual(len(served.receiver.sessions), 1)
+
+    def test_short_packet_repair_does_not_include_later_arrival(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [root / "a", root / "b"]
+            for path in paths:
+                path.write_bytes(b"content")
+            entries = [FileEntry(path.name, path, 7, "") for path in paths]
+            queue = FileQueue(entries, [0, 10], 30)
+            sender = Sender("127.0.0.1:9", KEY, queue, SprintOptions(payload_bytes=700), 30)
+            try:
+                sender._arrivals()
+                before = wire.open_datagram(KEY, sender._data(0)[0])[2][wire.DATA_HEADER.size:].tobytes()
+                queue.started -= 11
+                sender._arrivals()
+                after = wire.open_datagram(KEY, sender._data(0)[0])[2][wire.DATA_HEADER.size:].tobytes()
+                self.assertEqual(before, after)
+                self.assertEqual(sender.count, 2)
+            finally:
+                sender.stream.close()
+                sender.socket.close()
+
+    def test_deadline_closes_sender_without_publishing_partial_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "large"
+            path.write_bytes(b"x" * 100_000)
+            with _Served(root / "out") as address:
+                queue = FileQueue([FileEntry("large", path, 100_000, "")], [0], 0.2)
+                sender = Sender(address, KEY, queue, SprintOptions(rate_Bps=10_000, payload_bytes=700), 5)
+                with self.assertRaises(TimeoutError):
+                    sender.run()
+                self.assertEqual(sender.socket.fileno(), -1)
+                self.assertEqual(sender.stream.descriptors, {})
+                self.assertFalse((root / "out/large").exists())
 
 
 class SprintOptionTests(unittest.TestCase):

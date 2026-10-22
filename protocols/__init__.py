@@ -30,15 +30,17 @@ from protocols.standard.ssh import upload_rsync, upload_scp
 _SSH_LAB = SshLab()
 
 PROTOCOLS = (
-    Protocol("http", upload_http, HttpLab()),
-    Protocol("rsync", upload_rsync, _SSH_LAB),
-    Protocol("scp", upload_scp, _SSH_LAB),
-    Protocol("ftp", upload_ftp, FtpLab()),
+    Protocol("http", upload_http, HttpLab(), streaming=True),
+    Protocol("rsync", upload_rsync, _SSH_LAB, streaming=True),
+    Protocol("scp", upload_scp, _SSH_LAB, streaming=True),
+    Protocol("ftp", upload_ftp, FtpLab(), streaming=True),
     *(
         Protocol(mode, partial(upload_bsr, mode=mode), RELIABLE_LAB, settings=OPTION_SETTINGS,
-                 metrics=TELEMETRY)
+                 metrics=TELEMETRY, streaming=True)
         for mode in MODES
     ),
-    Protocol("sprint", upload_sprint, SPRINT_LAB, settings=SPRINT_OPTIONS, metrics=SPRINT_TELEMETRY),
-    Protocol("raptorq", upload_raptorq, RAPTORQ_LAB, settings=RAPTORQ_OPTIONS, metrics=RAPTORQ_TELEMETRY),
+    Protocol("sprint", upload_sprint, SPRINT_LAB, settings=SPRINT_OPTIONS, metrics=SPRINT_TELEMETRY,
+             streaming=True),
+    Protocol("raptorq", upload_raptorq, RAPTORQ_LAB, settings=RAPTORQ_OPTIONS, metrics=RAPTORQ_TELEMETRY,
+             streaming=True),
 )

@@ -3,15 +3,18 @@
 The codec holds the GIL and a stalled pacing loop idles the link, so the
 sender runs this file as a child process (``Encoder``). It is a standalone
 script, so the child starts in the time of a bare interpreter plus the codec:
-it gets the stream's records (header, path, size) once, signals ``READY``,
-reads each requested block straight from the source files and answers with
-that block's first ``count`` repair packets. Requests are ``REQUEST``; answers
-are ``ANSWER`` followed by ``count`` packets of ``packet_bytes`` each (RFC 6330
-payload ID and one full symbol).
+it gets the stream's records (header, path, size), signals ``READY``, and accepts
+incremental record append messages between block requests. It reads each
+requested block straight from the source files and answers with that block's
+first ``count`` repair packets. Requests are ``REQUEST``; answers are ``ANSWER``
+followed by ``count`` packets of ``packet_bytes`` each (RFC 6330 payload ID and
+one full symbol). Parent pipe writes are nonblocking so a large append cannot
+deadlock behind a child blocked on its repair answer.
 """
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -23,6 +26,7 @@ import sys
 REQUEST = struct.Struct("!IQIII")  # block, stream offset, stream bytes, source symbols, repair packets wanted
 ANSWER = struct.Struct("!II")      # block, repair packets that follow
 READY = b"R"
+APPEND = 0xffffffff
 
 
 class EncoderError(OSError):
@@ -47,6 +51,8 @@ class Encoder:
         stdin, stdout = self.process.stdin, self.process.stdout
         assert stdin is not None and stdout is not None
         self.stdin, self.stdout = stdin, stdout
+        os.set_blocking(stdin.fileno(), False)
+        self.pending = deque()
         self.output = stdout.fileno()
         os.set_blocking(self.output, False)
         self.buffer = bytearray()
@@ -55,20 +61,36 @@ class Encoder:
         self._write(json.dumps(setup).encode("utf-8") + b"\n")
 
     def _write(self, data):
+        self.pending.append(memoryview(data))
+        self._flush()
+
+    def _flush(self):
         try:
-            self.stdin.write(data)
-            self.stdin.flush()
+            while self.pending:
+                data = self.pending[0]
+                count = os.write(self.stdin.fileno(), data)
+                if count == len(data):
+                    self.pending.popleft()
+                else:
+                    self.pending[0] = data[count:]
+        except BlockingIOError:
+            pass
         except BrokenPipeError as exc:
             raise EncoderError("the RaptorQ encoder process exited") from exc
 
     def fileno(self):
         return self.output
 
+    def append(self, records):
+        data = json.dumps([[header.hex(), str(path), size] for header, path, size in records]).encode("utf-8")
+        self._write(REQUEST.pack(APPEND, 0, len(data), 0, 0) + data)
+
     def request(self, block, start, length, symbols, count):
         self._write(REQUEST.pack(block, start, length, symbols, count))
 
     def answers(self, timeout=0.0):
         """Finished ``(block, packets)`` read within ``timeout`` seconds (zero: do not wait)."""
+        self._flush()
         if timeout > 0:
             select.select([self.output], [], [], timeout)
         while True:
@@ -79,6 +101,7 @@ class Encoder:
             if not chunk:
                 raise EncoderError("the RaptorQ encoder process exited")
             self.buffer += chunk
+        self._flush()
         if not self.ready and self.buffer[:1] == READY:
             self.ready = True
             del self.buffer[:1]
@@ -110,11 +133,14 @@ class _Stream:
 
     def __init__(self, records):
         self.starts, self.records = [], []
-        position = 0
+        self.length = 0
+        self.append(records)
+
+    def append(self, records):
         for header, path, size in records:
-            self.starts.append(position)
+            self.starts.append(self.length)
             self.records.append((bytes.fromhex(header), path, size))
-            position += len(header) // 2 + size
+            self.length += len(header) // 2 + size
 
     def read(self, start, end):
         parts = []
@@ -153,6 +179,9 @@ def _serve():
         if len(header) < REQUEST.size:
             return
         block, start, length, symbols, count = REQUEST.unpack(header)
+        if block == APPEND:
+            stream.append(json.loads(source.read(length)))
+            continue
         packets = encode(stream.read(start, start + length), packet_bytes, symbols, count)
         sink.write(ANSWER.pack(block, len(packets)) + b"".join(packets))
         sink.flush()

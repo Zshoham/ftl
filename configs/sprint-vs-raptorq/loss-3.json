@@ -21,12 +21,13 @@
       {"path": "docs/note-7.txt", "size_bytes": 4096},
       {"path": "docs/note-8.txt", "size_bytes": 4096},
       {"path": "docs/empty", "size_bytes": 0}
-    ]
+    ],
+    "arrivals": {"interval_s": 0.06430412, "stddev_s": 0.035724511, "size_scaled": true, "seed": 4}
   },
   "candidates": [
     {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 2000000, "payload_bytes": 1437}},
-    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 2000000}},
-    {"name": "raptorq-k256", "protocol": "raptorq", "settings": {"rate_Bps": 2000000, "max_block_symbols": 256}}
+    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 2000000, "symbol_bytes": 1416}},
+    {"name": "raptorq-k256", "protocol": "raptorq", "settings": {"rate_Bps": 2000000, "symbol_bytes": 1416, "max_block_symbols": 256}}
   ],
   "network": {
     "forward": {"rate_Bps": 2000000, "latency_ms": 25, "loss_percent": 3, "queue_packets": 200},

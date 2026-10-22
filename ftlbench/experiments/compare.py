@@ -92,8 +92,9 @@ _SKIP_SOURCE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache
 _CAVEATS = (
     "Every trial is an independent cold start: a fresh empty receiver and a new rootless network "
     "namespace. No bytes, connection or receiver history carry over between trials.",
-    "elapsed_s measures client connection/authentication/transfer. Lab and server provisioning, capture "
-    "startup/shutdown and receiver SHA256 verification are excluded from elapsed_s and goodput_Bps.",
+    "elapsed_s measures client connection/authentication/transfer, including scheduled production gaps "
+    "for streaming workloads. Lab and server provisioning, capture startup/shutdown and receiver SHA256 "
+    "verification are excluded from elapsed_s and goodput_Bps.",
     "goodput_Bps is delivered_bytes / elapsed_s over verified successes only. Failed trials report no "
     "delivered_bytes or goodput_Bps and are excluded from every mean; their count is reported.",
     "Both endpoints are captured, on either side of the emulated link. forward_wire_bytes and "
@@ -119,6 +120,9 @@ _CAVEATS = (
     "source pages and native tool code may remain cached across repetitions.",
     "SHA256 verification proves delivered bytes, not identical security or power-loss durability "
     "across candidates.",
+    "Streaming arrival schedules are seeded and independent of candidate speed. File delivery latency "
+    "starts at scheduled availability, so it includes queueing but excludes earlier production gaps. "
+    "Source bytes are generated before trials; adapters receive only released queue entries.",
 )
 
 
@@ -371,8 +375,10 @@ def run(experiment: Experiment, output) -> int:
     try:
         temporary = Path(tempfile.mkdtemp(prefix="ftlbench-compare-source-"))
         files = generate_workload(experiment, temporary / "workload")
+        arrivals = dict(zip((entry.relative for entry in files), experiment.arrival_times))
         recorder.write_json("workload.json", [
-            {"path": entry.relative, "size_bytes": entry.size, "sha256": entry.sha256}
+            {"path": entry.relative, "size_bytes": entry.size, "sha256": entry.sha256,
+             **({"arrival_s": arrivals[entry.relative]} if experiment.arrivals is not None else {})}
             for entry in sorted(files, key=lambda entry: entry.relative)
         ])
         rng = random.Random(experiment.seed)

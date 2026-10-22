@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path, PurePosixPath
+import random
 from typing import Any, Mapping
 
 from ftlbench import registry
@@ -51,6 +52,7 @@ class Experiment:
     passes: int
     network: Mapping[str, Mapping[str, Any]]
     protocol_modules: tuple[str, ...]
+    arrivals: Mapping[str, float | bool] | None = None
 
     @property
     def offered_files(self) -> tuple[Mapping[str, Any], ...]:
@@ -67,6 +69,24 @@ class Experiment:
         )
 
     @property
+    def arrival_times(self) -> tuple[float, ...]:
+        """Per-file offsets, independent of candidate speed and repetition order."""
+        count = len(self.files) * self.passes
+        if self.arrivals is None:
+            return (0.0,) * count
+        rng = random.Random(f"{self.arrivals.get('seed', self.seed)}:file-arrivals")
+        interval, deviation = self.arrivals["interval_s"], self.arrivals["stddev_s"]
+        sizes = [entry["size_bytes"] for entry in self.files]
+        reference = sum(sizes) / len(sizes) if self.arrivals.get("size_scaled", False) else None
+        times = [0.0]
+        for index in range(count - 1):
+            gap = interval if deviation == 0 else max(0.0, rng.gauss(interval, deviation))
+            if reference is not None:
+                gap *= sizes[index % len(sizes)] / reference
+            times.append(times[-1] + gap)
+        return tuple(times)
+
+    @property
     def document(self) -> dict[str, Any]:
         """The complete normalized document, recorded as ``experiment.json``."""
         result: dict[str, Any] = {
@@ -80,6 +100,8 @@ class Experiment:
         }
         if self.passes != 1:
             result["workload"]["passes"] = self.passes
+        if self.arrivals is not None:
+            result["workload"]["arrivals"] = dict(self.arrivals)
         return result
 
 
@@ -191,6 +213,21 @@ def _analysis(value) -> dict[str, Any]:
     return analysis
 
 
+def _arrivals(value) -> dict[str, float | bool]:
+    value = _object(value, {"interval_s", "stddev_s", "size_scaled", "seed"}, "workload.arrivals")
+    result = {
+        "interval_s": _number(value.get("interval_s"), "workload.arrivals.interval_s", 0, positive=True),
+        "stddev_s": _number(value.get("stddev_s", 0), "workload.arrivals.stddev_s", 0),
+    }
+    if "size_scaled" in value:
+        if not isinstance(value["size_scaled"], bool):
+            raise ValueError("workload.arrivals.size_scaled must be a boolean")
+        result["size_scaled"] = value["size_scaled"]
+    if "seed" in value:
+        result["seed"] = _integer(value["seed"], "workload.arrivals.seed", 0)
+    return result
+
+
 def resolve_experiment(value, *, base: Path | None = None) -> Experiment:
     """Validate and normalize an experiment before any output exists.
 
@@ -204,8 +241,13 @@ def resolve_experiment(value, *, base: Path | None = None) -> Experiment:
         raise ValueError("name must be a nonempty string")
     _protocol_modules(value.get("protocols", []), base)
     candidates = _candidates(value.get("candidates"))
-    workload = _object(value.get("workload"), {"files", "passes"}, "workload")
-    return Experiment(
+    workload = _object(value.get("workload"), {"files", "passes", "arrivals"}, "workload")
+    arrivals = _arrivals(workload["arrivals"]) if "arrivals" in workload else None
+    if arrivals is not None:
+        for candidate in candidates:
+            if not registry.protocol(candidate.protocol).streaming:
+                raise ValueError(f"protocol {candidate.protocol!r} does not support streaming arrivals")
+    experiment = Experiment(
         name=name.strip(),
         seed=_integer(value.get("seed", DEFAULTS["seed"]), "seed", 0),
         repetitions=_integer(value.get("repetitions", DEFAULTS["repetitions"]), "repetitions", 1),
@@ -216,7 +258,14 @@ def resolve_experiment(value, *, base: Path | None = None) -> Experiment:
         passes=_integer(workload.get("passes", 1), "workload.passes", 1),
         network=_network(value.get("network", {})),
         protocol_modules=tuple(sorted({registry.provider(candidate.protocol) for candidate in candidates})),
+        arrivals=arrivals,
     )
+    if arrivals is not None and arrivals.get("size_scaled", False) and \
+            not any(entry["size_bytes"] for entry in experiment.files):
+        raise ValueError("size-scaled arrivals need at least one nonempty file")
+    if arrivals is not None and experiment.arrival_times[-1] >= experiment.timeout_s:
+        raise ValueError("last file arrival must be before timeout_s; allow additional time to drain the queue")
+    return experiment
 
 
 def load_experiment(path: Path) -> Experiment:

@@ -7,8 +7,9 @@ import os
 from pathlib import Path, PurePosixPath
 import signal
 import stat
+import time
 
-from ftlbench.experiments.types import FileEntry, Files
+from ftlbench.experiments.types import FileEntry, FileQueue, Files
 from ftlbench import registry
 
 
@@ -74,12 +75,14 @@ def verify(root: Path, files: Files) -> None:
         raise ValueError(f"directories not part of the offered workload: {_listed(present - needed)}")
 
 
-def _worker(pipe, source, files, options, timeout):
+def _worker(pipe, source, files, options, timeout, arrival_s, started):
     os.setsid()
     def cancel(signum, frame):
         raise TimeoutError("trial deadline exceeded")
     signal.signal(signal.SIGTERM, cancel)
     try:
+        if arrival_s:
+            files = FileQueue(files, arrival_s, timeout, started=started)
         metrics = registry.protocol(options["protocol"]).upload(source, files, options, timeout)
         pipe.send({"status": "ok", "candidate_metrics": metrics})
     except Exception as exc:
@@ -88,11 +91,13 @@ def _worker(pipe, source, files, options, timeout):
         pipe.close()
 
 
-def invoke(source, files, options, timeout):
+def invoke(source, files, options, timeout, *, arrival_s=(), started=None):
     """Isolate clients so even DNS or a trickling peer cannot defeat the deadline."""
     context = multiprocessing.get_context("fork")
     incoming, outgoing = context.Pipe(duplex=False)
-    worker = context.Process(target=_worker, args=(outgoing, source, files, options, timeout))
+    started = time.monotonic() if started is None else started
+    worker = context.Process(target=_worker,
+                             args=(outgoing, source, files, options, timeout, arrival_s, started))
     worker.start()
     outgoing.close()
     try:

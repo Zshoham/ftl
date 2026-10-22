@@ -1,0 +1,32 @@
+{
+  "$schema": "../schemas/experiment.schema.json",
+  "schema_version": 3,
+  "name": "Sustained size-scaled arrivals: four passes over an 8 Mbit/s link",
+  "seed": 42,
+  "repetitions": 3,
+  "timeout_s": 30,
+  "workload": {
+    "files": [
+      {"path": "photo.jpg", "size_bytes": 262144},
+      {"path": "note.txt", "size_bytes": 1024},
+      {"path": "empty", "size_bytes": 0}
+    ],
+    "passes": 4,
+    "arrivals": {"interval_s": 0.083105684, "stddev_s": 0.046169825, "size_scaled": true, "seed": 4}
+  },
+  "candidates": [
+    {"name": "http", "protocol": "http", "settings": {}},
+    {"name": "rsync", "protocol": "rsync", "settings": {}},
+    {"name": "scp", "protocol": "scp", "settings": {}},
+    {"name": "ftp", "protocol": "ftp", "settings": {}},
+    {"name": "stop-and-wait", "protocol": "stop-and-wait", "settings": {"send_rate_Bps": 950000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
+    {"name": "selective-repeat", "protocol": "selective-repeat", "settings": {"send_rate_Bps": 950000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
+    {"name": "bsr", "protocol": "bsr", "settings": {"send_rate_Bps": 950000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
+    {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 1000000, "payload_bytes": 1437}},
+    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 1000000, "symbol_bytes": 1416}}
+  ],
+  "network": {
+    "forward": {"rate_Bps": 1000000, "latency_ms": 2, "loss_percent": 0, "queue_packets": 1000},
+    "reverse": {"rate_Bps": 250000, "latency_ms": 2, "loss_percent": 0, "queue_packets": 1000}
+  }
+}

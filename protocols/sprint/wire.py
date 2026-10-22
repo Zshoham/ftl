@@ -10,6 +10,11 @@ is every file in order, each as a record ``size:u64 | path_length:u16 | path |
 contents``. Forward datagrams carry a transmission number ``tx`` that grows with
 every send, including repairs, so the receiver's largest seen ``tx`` tells the
 sender exactly which older transmissions were lost on an order-preserving path.
+
+SETUP's packet count is final unless FLAG_OPEN is set. An open stream may
+append packets (including short packets) and publishes completed records
+immediately; a later SETUP without FLAG_OPEN seals its final count. SETUP
+transmission numbers order updates, so old probes cannot reopen a stream.
 """
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ RANGE = struct.Struct("!II")            # missing [first, end)
 DONE_BODY = struct.Struct("!I")         # packet count
 RECORD_HEADER = struct.Struct("!QH")    # file size, path length
 FLAG_FSYNC = 1
+FLAG_OPEN = 2
 # Largest body that keeps a datagram within one IPv4 UDP payload.
 MAX_DATAGRAM = 65507
 MAX_PAYLOAD = MAX_DATAGRAM - ENVELOPE.size - DATA_HEADER.size - TAG_BYTES
@@ -225,7 +231,7 @@ class CapturedFiles:
 
 
 __all__ = [
-    "CapturedFiles", "DATA", "DATA_HEADER", "DONE", "DONE_BODY", "ENVELOPE", "ERROR", "FLAG_FSYNC",
+    "CapturedFiles", "DATA", "DATA_HEADER", "DONE", "DONE_BODY", "ENVELOPE", "ERROR", "FLAG_FSYNC", "FLAG_OPEN",
     "IP_UDP_BYTES", "MAX_PAYLOAD", "MAX_REPORT_RANGES", "RECORD_HEADER", "REPORT",
     "RecordParser", "SETUP", "SETUP_BODY", "TAG_BYTES", "WireError", "decode_report", "encode_report",
     "link_bytes", "load_key", "open_datagram", "record_header", "seal",

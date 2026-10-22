@@ -48,6 +48,7 @@ class Protocol:
     lab: LabIntegration
     settings: Settings = NO_SETTINGS
     metrics: tuple[Metric, ...] = ()
+    streaming: bool = False
 
 
 _protocols: dict[str, Protocol] = {}
@@ -160,6 +161,7 @@ def _row(item: Protocol) -> dict:
         "module": _providers[item.name],
         "settings": item.settings.name if item.settings.fields else None,
         "settings_fields": sorted(item.settings.fields),
+        "streaming": item.streaming,
         "receiver": lab.describe(item.name),
         "port": lab.port,
         "tools": list(lab.tools),

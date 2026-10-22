@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 
+from ftlbench.api import FileEntry, FileQueue
 from protocols.raptorq import wire
 from protocols.raptorq.transfer import (
     SETUP_COPIES,
@@ -135,6 +136,78 @@ class RaptorQTransferTests(unittest.TestCase):
             self.assertEqual(send(address, KEY, [], RaptorQOptions(), 5)["completed_files"], 0)
 
 
+class RaptorQStreamingTests(unittest.TestCase):
+    def test_arrivals_overlap_loss_repair_and_idle_gaps_in_one_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            contents = [bytes(range(256)) * 160, b"second" * 80, b"last"]
+            entries = []
+            for index, data in enumerate(contents):
+                path = root / f"f{index}"
+                path.write_bytes(data)
+                entries.append(FileEntry(path.name, path, len(data), ""))
+            served = _Served(root / "out")
+            original = served.receiver._datagram
+            dropped = []
+
+            def lossy(datagram, peer, now):
+                kind, _, body = wire.open_datagram(KEY, datagram)
+                if kind == wire.DATA:
+                    _, block, _, _ = wire.STREAM_DATA_HEADER.unpack_from(body)
+                    esi = wire.PAYLOAD_ID.unpack_from(body, wire.STREAM_DATA_HEADER.size)[0]
+                    if block == 0 and esi == 1 and not dropped:
+                        dropped.append(True)
+                        return
+                original(datagram, peer, now)
+
+            served.receiver._datagram = lossy
+
+            class ObservedSender(Sender):
+                overlap = False
+                published_while_open = False
+
+                def _arrivals(self):
+                    before = self.files
+                    previous_blocks = len(self.blocks)
+                    super()._arrivals()
+                    if before and self.files > before and self.prefix < previous_blocks:
+                        self.overlap |= self.data_payload > 0
+                    if not self.queue.closed and (root / "out/f1").exists():
+                        self.published_while_open = True
+
+            with served as address:
+                queue = FileQueue(entries, [0.05, 0.15, 1.5], 10)
+                sender = ObservedSender(address, KEY, queue,
+                                        RaptorQOptions(rate_Bps=100_000, symbol_bytes=696,
+                                                       max_block_symbols=16, ack_interval_s=0.02), 10)
+                result = sender.run()
+                self.assertEqual(len(served.receiver.sessions), 1)
+                self.assertTrue(next(iter(served.receiver.sessions.values())).done)
+            self.assertTrue(dropped)
+            self.assertTrue(sender.overlap)
+            self.assertTrue(sender.published_while_open)
+            self.assertGreater(result["repair_payload_bytes"], 0)
+            self.assertEqual(result["completed_files"], 3)
+            self.assertEqual(_tree(root / "out"), {entry.relative: data for entry, data in zip(entries, contents)})
+            self.assertIsNotNone(sender.encoder.process.returncode)
+
+    def test_deadline_during_idle_gap_closes_encoder_and_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "f"
+            path.write_bytes(b"data")
+            entries = [FileEntry("first", path, 4, ""), FileEntry("future", path, 4, "")]
+            with _Served(root / "out") as address:
+                queue = FileQueue(entries, [0, 5], 0.3)
+                sender = Sender(address, KEY, queue, RaptorQOptions(ack_interval_s=0.02), 10)
+                with self.assertRaises(TimeoutError):
+                    sender.run()
+                self.assertEqual(sender.files, 1)
+                self.assertEqual(sender.socket.fileno(), -1)
+                self.assertIsNotNone(sender.encoder.process.returncode)
+                self.assertFalse((root / "out/future").exists())
+
+
 class RaptorQLayoutTests(unittest.TestCase):
     def test_blocks_split_the_stream_as_rfc_6330_partitions_it(self):
         blocks = wire.partition(10 * 100 + 7, 100, 4)  # 11 symbols, the last one short
@@ -185,6 +258,33 @@ class RaptorQLayoutTests(unittest.TestCase):
 
 
 class RaptorQGoodputTests(unittest.TestCase):
+    def test_incremental_block_metadata_maps_short_blocks_and_repairs(self):
+        size, session, tx = 16, 9, 0
+        sent, received = [], []
+        offset = 0
+        for index, (name, data) in enumerate([("first", b"x" * 30), ("later", b"y" * 17)]):
+            stream = wire.record_header(name, len(data)) + data
+            count = -(-len(stream) // size)
+            tx += 1
+            flags = wire.FLAG_STREAM | (wire.FLAG_FINAL if index else 0)
+            setup = udp(wire.seal(KEY, wire.SETUP, session,
+                                  wire.SETUP_BODY.pack(tx, index + 1, size, 8, 20, flags)))
+            sent.append(setup)
+            received.append(setup)
+            for esi in range(count + 1):
+                tx += 1
+                symbol = stream[esi * size:(esi + 1) * size] if esi < count else bytes(size)
+                packet = udp(wire.seal(KEY, wire.DATA, session,
+                                       wire.STREAM_DATA_HEADER.pack(tx, index, offset, len(stream))
+                                       + wire.PAYLOAD_ID.pack(esi) + symbol))
+                sent.append(packet)
+                if esi != 1:
+                    received.append(packet)
+            offset += len(stream)
+        result = delivery(sent, received, wire.CapturedFiles())
+        self.assertEqual(sum(count for _, count in result.goodput), 47)
+        self.assertEqual(set(result.first_sent_ns), {"first", "later"})
+
     def test_any_k_distinct_symbols_complete_a_block_and_surplus_counts_as_duplicate(self):
         files = [("a/first.bin", bytes(range(90))), ("empty", b""), ("second.bin", b"z" * 25)]
         stream = b"".join(wire.record_header(name, len(data)) + data for name, data in files)

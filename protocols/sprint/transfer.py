@@ -107,21 +107,23 @@ def _wire_bytes(datagram):
 
 
 class SourceStream:
-    """Random access to the record stream of an ordered file list."""
+    """Appendable random-access record stream; existing byte offsets never change."""
 
     MAX_OPEN = 32
 
-    def __init__(self, entries):
+    def __init__(self, entries=()):
         self.starts, self.records = [], []
-        position = 0
+        self.length = 0
+        self.descriptors = {}
+        self.append(entries)
+
+    def append(self, entries):
         for relative, path in entries:
             size = os.stat(path).st_size
             header = wire.record_header(relative, size)
-            self.starts.append(position)
+            self.starts.append(self.length)
             self.records.append((header, path, size))
-            position += len(header) + size
-        self.length = position
-        self.descriptors = {}
+            self.length += len(header) + size
 
     def _descriptor(self, index):
         fd = self.descriptors.pop(index, None)
@@ -161,14 +163,22 @@ class SourceStream:
 
 class Sender:
     def __init__(self, to, key, entries, options: SprintOptions, timeout):
+        from ftlbench.api import FileQueue
+
+        self.queue = entries if isinstance(entries, FileQueue) else None
         self.deadline = time.monotonic() + timeout
+        if self.queue is not None:
+            self.deadline = min(self.deadline, self.queue.deadline)
         self.key = key
         self.options = options
         self.peer = parse_address(to)
         self.session = (int(time.time()) << 32) | secrets.randbits(32)
-        self.stream = SourceStream(entries)
+        self.stream = SourceStream(()) if self.queue is not None else SourceStream(entries)
         self.files = len(self.stream.records)
         self.count = -(-self.stream.length // options.payload_bytes)
+        # Queue packets seal their byte bounds at release, including short tails.
+        # Later arrivals append bytes, never extend a retransmittable packet.
+        self.spans = [] if self.queue is not None else None
         self.window = max(1, options.window_bytes // options.payload_bytes)
         self.setup_flags = wire.FLAG_FSYNC if options.fsync else 0
         self.ack_ms = max(1, min(65535, round(options.ack_interval_s * 1000)))
@@ -190,16 +200,35 @@ class Sender:
         self.socket.connect(self.peer)
         self.socket.setblocking(False)
 
+    def _arrivals(self):
+        if self.queue is None:
+            return
+        ready = self.queue.poll()
+        start = self.stream.length
+        self.stream.append((entry.relative, entry.path) for entry in ready)
+        for offset in range(start, self.stream.length, self.options.payload_bytes):
+            self.spans.append((offset, min(offset + self.options.payload_bytes, self.stream.length)))
+            self.last_tx.append(0)
+        self.count = len(self.spans)
+        self.files = len(self.stream.records)
+
     def _setup(self):
         self.tx += 1
-        body = wire.SETUP_BODY.pack(self.tx, self.count, self.ack_ms, self.setup_flags)
+        flags = self.setup_flags
+        if self.queue is not None and not self.queue.closed:
+            flags |= wire.FLAG_OPEN
+        body = wire.SETUP_BODY.pack(self.tx, self.count, self.ack_ms, flags)
         return wire.seal(self.key, wire.SETUP, self.session, body)
 
     def _data(self, sequence):
         self.tx += 1
         self.last_tx[sequence] = self.tx
-        start = sequence * self.options.payload_bytes
-        payload = self.stream.read(start, min(start + self.options.payload_bytes, self.stream.length))
+        if self.spans is None:
+            start = sequence * self.options.payload_bytes
+            end = min(start + self.options.payload_bytes, self.stream.length)
+        else:
+            start, end = self.spans[sequence]
+        payload = self.stream.read(start, end)
         return wire.seal(self.key, wire.DATA, self.session,
                          wire.DATA_HEADER.pack(self.tx, sequence) + payload), len(payload)
 
@@ -251,7 +280,9 @@ class Sender:
                     continue
                 self._report(largest_tx, cumulative, ranges)
             elif kind == wire.DONE:
-                if len(body) == wire.DONE_BODY.size and wire.DONE_BODY.unpack(body)[0] == self.count:
+                if ((self.queue is None or self.queue.closed)
+                        and len(body) == wire.DONE_BODY.size
+                        and wire.DONE_BODY.unpack(body)[0] == self.count):
                     self.done = True
                     return
             elif kind == wire.ERROR:
@@ -278,6 +309,7 @@ class Sender:
                 now = time.monotonic()
                 if now >= self.deadline:
                     raise TimeoutError("sprint transfer deadline exceeded")
+                self._arrivals()
                 self._receive()
                 if self.done:
                     break
@@ -297,6 +329,8 @@ class Sender:
                     wait = max(0.0, -tokens / rate)
                 else:
                     wait = max(0.0, self.next_probe - now)
+                if self.queue is not None and self.queue.next_arrival_s is not None:
+                    wait = min(wait, max(0.0, self.queue.started + self.queue.next_arrival_s - now))
                 wait = min(wait, 0.05, max(0.0, self.deadline - now))
                 select.select([self.socket], [], [], wait)
             elapsed = time.monotonic() - started
@@ -313,7 +347,7 @@ class Sender:
 
 
 def send(to, key, entries, options: SprintOptions, timeout):
-    """Deliver ``entries`` (``(relative, path)`` pairs, in order) and return transfer counters."""
+    """Deliver ordered pairs or a live FileQueue in one session and return counters."""
     return Sender(to, key, entries, options, timeout).run()
 
 
@@ -336,6 +370,8 @@ class _Session:
         self.max_seen = -1
         self.largest_tx = 0
         self.count: int | None = None
+        self.open = False
+        self.setup_tx = -1
         self.ack_interval = 0.1
         self.fsync = False
         self.parser = wire.RecordParser()
@@ -356,13 +392,19 @@ class _Session:
         if len(body) != wire.SETUP_BODY.size:
             raise TransferError("malformed SETUP")
         tx, count, ack_ms, flags = wire.SETUP_BODY.unpack(body)
-        if self.count is not None and count != self.count:
-            raise TransferError("SETUP changed the packet count")
-        if count < self.cumulative or self.max_seen >= count or ack_ms == 0:
+        if tx <= self.setup_tx:
+            return  # Delayed probes cannot reopen or shrink the announced stream.
+        opened = bool(flags & wire.FLAG_OPEN)
+        if self.count is not None and (count < self.count or (not self.open and (opened or count != self.count))):
+            raise TransferError("SETUP changed the sealed packet count")
+        if (not opened and (count < self.cumulative or self.max_seen >= count)) or ack_ms == 0:
             raise TransferError("inconsistent SETUP")
         self.largest_tx = max(self.largest_tx, tx)
-        if self.count is None:
-            self.count = count
+        self.setup_tx = tx
+        first_setup = self.count is None
+        self.count = count
+        self.open = opened
+        if first_setup:
             self.ack_interval = ack_ms / 1000
             self.fsync = bool(flags & wire.FLAG_FSYNC)
             for staged, fd, destination in self.unpublished:
@@ -377,7 +419,7 @@ class _Session:
             raise TransferError("empty DATA")
         tx, sequence = wire.DATA_HEADER.unpack_from(body)
         self.largest_tx = max(self.largest_tx, tx)
-        if self.count is not None and sequence >= self.count:
+        if self.count is not None and not self.open and sequence >= self.count:
             raise TransferError("DATA beyond the announced stream")
         if sequence < self.cumulative or sequence in self.buffer:
             return
@@ -441,7 +483,7 @@ class _Session:
             os.close(parent)
 
     def _check_complete(self, now):
-        if self.done or self.count is None or self.cumulative < self.count:
+        if self.done or self.count is None or self.open or self.cumulative < self.count:
             return
         if not self.parser.idle:
             raise TransferError("stream ended inside a file record")

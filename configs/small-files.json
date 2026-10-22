@@ -14,7 +14,8 @@
       {"path": "icon.png", "size_bytes": 32768},
       {"path": "thumb.jpg", "size_bytes": 65536}
     ],
-    "passes": 25
+    "passes": 25,
+    "arrivals": {"interval_s": 0.0081792, "stddev_s": 0.004544, "size_scaled": true, "seed": 4}
   },
   "candidates": [
     {"name": "http", "protocol": "http", "settings": {}},
@@ -25,7 +26,7 @@
     {"name": "selective-repeat", "protocol": "selective-repeat", "settings": {"send_rate_Bps": 2400000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
     {"name": "bsr", "protocol": "bsr", "settings": {"send_rate_Bps": 2400000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
     {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 2500000}},
-    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 2500000, "symbol_bytes": 11792, "max_block_symbols": 704}}
+    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 2500000, "symbol_bytes": 11776, "max_block_symbols": 704}}
   ],
   "network": {
     "forward": {"rate_Bps": 2500000, "latency_ms": 25, "loss_percent": 0.01, "queue_packets": 1000},

@@ -61,6 +61,35 @@
           "minimum": 1,
           "default": 1,
           "description": "How many times one trial offers the file set, in one protocol session. Above 1, pass N is offered under pass-N/ (zero-padded) with its own generated content."
+        },
+        "arrivals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["interval_s"],
+          "description": "Release files in declared order across all passes, starting at time zero, independently of transfer completion. Omit for an upfront batch.",
+          "properties": {
+            "interval_s": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Fixed inter-arrival interval, or normal mean. With size_scaled, the reference interval for a mean-sized workload file."
+            },
+            "stddev_s": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0,
+              "description": "Standard deviation of seeded normal inter-arrival gaps; negative samples are clamped to zero. With size_scaled, scaled by the previous file's size alongside interval_s."
+            },
+            "size_scaled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Scale each gap by the previous file's size divided by mean workload file size, including across pass boundaries. Empty files add no gap; at least one file must be nonempty."
+            },
+            "seed": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Arrival RNG seed, independent of generated file bytes. Omit to use the experiment seed."
+            }
+          }
         }
       }
     },

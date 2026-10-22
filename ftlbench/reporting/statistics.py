@@ -327,6 +327,7 @@ def analyze(
 _DELIVERY_MEASURES = {
     # measure -> per-file seconds from a timeline ``deliveries`` record, or None when unknown
     "from_start": lambda record, item: item["delivered_s"] - record["offered_s"],
+    "from_arrival": lambda record, item: item["delivered_s"] - item.get("offered_s", record["offered_s"]),
     "from_first_packet": lambda record, item: item["delivered_s"],
     "transfer": lambda record, item: (
         None if item.get("first_sent_s") is None else item["delivered_s"] - item["first_sent_s"]),
@@ -346,8 +347,9 @@ def delivery_summaries(
 
     Each trial contributes, per measure, the mean over the file's copies (one
     per pass); the summary is taken across trials like every other metric.
-    ``from_start`` runs from the adapter start, ``from_first_packet`` from the
-    trial's first flow frame and ``transfer`` from the file's own first packet.
+    ``from_start`` runs from the adapter start, ``from_arrival`` from the file's
+    scheduled availability, ``from_first_packet`` from the trial's first flow frame,
+    and ``transfer`` from the file's own first packet.
     """
     _validate_options(confidence, resamples, seed)
     declared: dict[str, str] = {}

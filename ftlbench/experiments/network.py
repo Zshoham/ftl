@@ -139,6 +139,7 @@ def run_trial(experiment: Experiment, candidate: Candidate, source: Path, files:
                 {"relative": entry.relative, "path": str(entry.path), "size": entry.size, "sha256": entry.sha256}
                 for entry in entries
             ),
+            arrival_s=experiment.arrival_times if experiment.arrivals is not None else (),
         )
         config_path.write_text(config.to_json(), encoding="utf-8")
         os.chmod(config_path, 0o600)

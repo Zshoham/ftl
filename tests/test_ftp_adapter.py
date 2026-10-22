@@ -5,9 +5,10 @@ import os
 import tempfile
 import threading
 import unittest
+import time
 from pathlib import Path
 
-from ftlbench.experiments.types import FileEntry
+from ftlbench.experiments.types import FileEntry, FileQueue
 from protocols.standard.net import upload_ftp
 
 
@@ -23,11 +24,14 @@ class FtpAdapterTests(unittest.TestCase):
         self.root = Path(self.directory.name) / "received"
         self.root.mkdir()
         self.commands = []
+        self.command_times = []
+        command_times = self.command_times
         commands = self.commands
 
         class Recording(FTPHandler):
             def pre_process_command(self, line, cmd, arg):
                 commands.append((cmd, arg))
+                command_times.append((cmd, time.monotonic()))
                 return super().pre_process_command(line, cmd, arg)
 
         authorizer = DummyAuthorizer()
@@ -44,7 +48,7 @@ class FtpAdapterTests(unittest.TestCase):
         os.environ.pop("FTLBENCH_TEST_FTP_PASSWORD", None)
         self.directory.cleanup()
 
-    def upload(self, contents):
+    def upload(self, contents, arrival_s=None):
         source = Path(self.directory.name) / "source"
         entries = []
         for relative, data in contents.items():
@@ -53,6 +57,10 @@ class FtpAdapterTests(unittest.TestCase):
             path.write_bytes(data)
             entries.append(FileEntry(relative, path, len(data), ""))
         self.commands.clear()
+        if arrival_s is not None:
+            entries = FileQueue(entries, arrival_s, 30)
+            self.queue = entries
+        self.command_times.clear()
         upload_ftp(source, entries, {"host": "127.0.0.1", "port": self.server.address[1], "user": "bench",
                                      "password_env": "FTLBENCH_TEST_FTP_PASSWORD", "path": "/"}, 30)
 
@@ -73,6 +81,21 @@ class FtpAdapterTests(unittest.TestCase):
         self.upload({"a/b/one.bin": b"new", "a/b/other.bin": b"x"})
         self.assertEqual((self.root / "a/b/one.bin").read_bytes(), b"new")
         self.assertEqual((self.root / "a/b/other.bin").read_bytes(), b"x")
+
+    def test_stream_waits_for_arrivals_without_reauthenticating(self):
+        tree = {"first": b"first", "nested/empty": b"", "nested/last": b"last"}
+        self.upload(tree, [0, .1, .2])
+        for relative, data in tree.items():
+            self.assertEqual((self.root / relative).read_bytes(), data)
+        stores = [stamp for cmd, stamp in self.command_times if cmd == "STOR"]
+        self.assertEqual(len(stores), 3)
+        for stamp, arrival in zip(stores, [0, .1, .2]):
+            self.assertGreaterEqual(stamp - self.queue.started, arrival)
+        names = [cmd for cmd, _ in self.commands]
+        self.assertEqual(names.count("USER"), 1)
+        self.assertEqual(names.count("PASS"), 1)
+        self.assertEqual(names.count("TYPE"), 1)
+
 
 
 if __name__ == "__main__":

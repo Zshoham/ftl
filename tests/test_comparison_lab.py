@@ -80,6 +80,26 @@ class ComparisonLabTests(unittest.TestCase):
             self.assertTrue((output / "results.csv").is_file())
             self.assertTrue((output / "statistics.json").is_file())
 
+    def test_streaming_arrivals_deliver_before_production_ends_without_early_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            spec = self.spec()
+            spec["workload"].update(passes=2, arrivals={"interval_s": .3})
+            result, output = self.run_experiment(Path(directory), spec)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            manifest = json.loads((output / "workload.json").read_text())
+            scheduled = {entry["path"]: entry["arrival_s"] for entry in manifest}
+            for row in json.loads((output / "results.json").read_text()):
+                self.assertTrue(row["verified"], row)
+                record = json.loads((output / row["timeline"]).read_text())["deliveries"]
+                observed = {entry["path"]: entry for entry in record["files"]}
+                self.assertEqual(observed.keys(), scheduled.keys())
+                for path, arrival in scheduled.items():
+                    entry = observed[path]
+                    self.assertAlmostEqual(entry["offered_s"] - record["offered_s"], arrival)
+                    self.assertGreaterEqual(entry["delivered_s"], entry["offered_s"], row["candidate"])
+                self.assertLess(observed["pass-1/data.bin"]["delivered_s"],
+                                observed["pass-2/document.key"]["offered_s"], row["candidate"])
+
     def test_total_forward_loss_is_a_failed_transfer_not_a_goodput_sample(self):
         with tempfile.TemporaryDirectory() as directory:
             spec = self.spec()

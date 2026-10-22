@@ -869,7 +869,8 @@ class _Trial:
         started = time.monotonic()
         self.offered_ns = time.time_ns()
         try:
-            outcome = runner.invoke(self.source, self.files, options, float(self.config.timeout_s))
+            outcome = runner.invoke(self.source, self.files, options, float(self.config.timeout_s),
+                                    arrival_s=self.config.arrival_s, started=started)
         except _DeadlineExceeded:
             # The activity watchdog is an infrastructure failure, reported by
             # _worker_main; it must not be recorded as a transfer failure with a
@@ -962,7 +963,10 @@ class _Trial:
             (entry.relative, entry.size, seconds(delivered_ns[entry.relative]),
              seconds(first_sent_ns[entry.relative]) if entry.relative in first_sent_ns else None)
             for entry in self.files
-        ))
+        ), offered_by_file={
+            entry.relative: seconds(self.offered_ns) + arrival
+            for entry, arrival in zip(self.files, self.config.arrival_s)
+        } if self.config.arrival_s else None)
 
     def _measure(self, verified: bool) -> dict:
         """Wire metrics from both captures: attempts, losses, goodput, phases, deliveries and the timeline."""

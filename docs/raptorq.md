@@ -18,12 +18,14 @@ Source: `protocols/raptorq/` (`transfer.py` sender, receiver and CLI; `encoder.p
 
 A `DATA` datagram is `envelope (11) | tx:u32 | block:u32 | sbn:u8 = 0 | esi:u24 | symbol | tag (16)`, 39 bytes of framing, so the default 1,432-byte symbol fills one 1500-byte frame.
 
+With benchmark streaming arrivals, `SETUP` uses `FLAG_STREAM=2` and announces the current block count instead of a final byte length; `FLAG_FINAL=4` seals it only after the producer closes. Each ready arrival batch appends independently partitioned blocks without changing earlier blocks. Streaming `DATA` adds `start:u64 | length:u32` after the block ID, twelve extra header bytes. Use `symbol_bytes: 1416` for one 1500-byte frame or `11776` for eight IPv4 fragments. The fixed-input sizes of 1,432 and 11,792 would add a fragment in streaming mode. Receiver publication and repairs continue across idle gaps in one session, and the encoder process accepts incremental record metadata. Updated receivers are required for streaming; the CLI retains fixed-input transfers.
+
 ## Settings
 
 | Setting | Default | Meaning |
 |---|---:|---|
 | `rate_Bps` | 1,000,000 | Paced link bytes per second (Ethernet frames). Set it to the bottleneck rate. |
-| `symbol_bytes` | 1,432 | Bytes per symbol, a multiple of 8. The default fills one frame; `11792` fills eight IPv4 fragments. |
+| `symbol_bytes` | 1,432 | Bytes per symbol, a multiple of 8. Fixed-input transfers: default fills one frame, `11792` eight IPv4 fragments. Streaming: use `1416` or `11776` respectively. |
 | `max_block_symbols` | 1,024 | Source symbols per block (K), at most 56,403; `symbol_bytes × max_block_symbols` must stay within 8 MiB. |
 | `window_bytes` | 64 MiB | Stream bytes in flight beyond the receiver's decoded prefix, at least one block and at most 64 blocks. |
 | `ack_interval_s` | 0.1 | Receiver report period while data flows. Immediate reports and tail probes are spaced by a quarter of it. |
@@ -34,8 +36,8 @@ The receiver's `--max-buffer-bytes` (default 256 MiB) caps the symbol bytes held
 ### Tuning for other links
 
 - **Different bottleneck:** set `rate_Bps` to it. Pacing above it overflows the link queue, which the sender measures as loss and pays for in repair symbols.
-- **Clean link:** `symbol_bytes: 11792` with `max_block_symbols: 704` saves the per-frame framing of single-frame symbols, about 3% of the wire, as Sprint's eight-fragment default does.
-- **Lossy link, or a path that drops fragments:** keep the single-frame default; one lost fragment loses its whole symbol.
+- **Clean link:** `symbol_bytes: 11776` for streaming (`11792` for fixed-input transfers) with `max_block_symbols: 704` saves the per-frame framing of single-frame symbols, about 3% of the wire, as Sprint's eight-fragment default does.
+- **Lossy link, or a path that drops fragments:** use single-frame symbols (`1416` for streaming, the default for fixed-input transfers); one lost fragment loses its whole symbol.
 - **Block size:** larger blocks pool the tail margin of the whole transfer into fewer blocks, smaller ones decode sooner, so files behind a loss wait less, and cost less to encode. 1,024 is a good default; 256 helps time to delivery on lossy links.
 - **Very narrow reverse path:** raise `ack_interval_s`.
 
@@ -51,6 +53,8 @@ python -m protocols.raptorq.transfer send --to 192.0.2.1:9200 --key-file raptorq
 ## Measured
 
 Median `elapsed_s` of every default protocol on the five `configs/` scenarios (one run on one host, 3 repetitions, 5 on `lan.json`; all trials verified except stop-and-wait's timeouts on `long-haul.json`):
+
+These are historical upfront measurements, before all benchmark configs switched to size-scaled streaming arrivals. Rerunning the current configs measures a different workload schedule.
 
 | Protocol | `lan` | `broadband` | `small-files` | `lossy-radio` | `long-haul` |
 |---|---:|---:|---:|---:|---:|

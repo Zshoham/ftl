@@ -5,7 +5,7 @@ from dataclasses import fields
 from pathlib import Path
 import time
 
-from ftlbench.api import Files, Options, Settings, boolean, integer, number
+from ftlbench.api import FileQueue, Files, Options, Settings, boolean, integer, number
 from protocols.bsr.benchmark import TELEMETRY as RELIABLE_TELEMETRY
 from protocols.sprint import wire
 from protocols.sprint.transfer import SprintOptions, send
@@ -30,14 +30,16 @@ TELEMETRY = RELIABLE_TELEMETRY
 
 def upload_sprint(source: Path, files: Files, options: Options, timeout: float):
     del source
-    deadline = time.monotonic() + timeout
+    deadline = min(time.monotonic() + timeout, files.deadline) if isinstance(files, FileQueue) else time.monotonic() + timeout
     settings = SprintOptions.from_mapping({key: options[key] for key in _TUNABLE if key in options})
     key = wire.load_key(options["key_file"])
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("trial deadline exceeded during candidate preparation")
-    result = send(options["to"], key, [(entry.relative, entry.path) for entry in files], settings, remaining)
-    if result.get("status") != "ok" or result.get("completed_files") != len(files):
+    entries = files if isinstance(files, FileQueue) else [(entry.relative, entry.path) for entry in files]
+    expected = files.total_files if isinstance(files, FileQueue) else len(files)
+    result = send(options["to"], key, entries, settings, remaining)
+    if result.get("status") != "ok" or result.get("completed_files") != expected:
         raise RuntimeError("Sprint sender did not complete the expected file set")
     return result
 

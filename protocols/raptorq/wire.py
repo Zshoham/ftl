@@ -19,6 +19,14 @@ block's last source symbol travels without its zero padding.
 last five fields are the RFC 6330 packet the RaptorQ decoder consumes. ``tx``
 grows with every forward datagram, so the receiver's largest seen ``tx`` tells
 the sender which older transmissions were lost on an order-preserving path.
+
+Streaming sessions set ``FLAG_STREAM`` in SETUP. Its length field is then the
+currently announced block count, not the byte length; ``FLAG_FINAL`` seals
+that count only when the producer is closed. Each ready arrival batch adds
+independently partitioned blocks without changing prior block boundaries.
+Streaming DATA uses ``tx:u32 | block:u32 | start:u64 | length:u32`` before the
+RFC packet, so lost announcements do not hide a block's coding layout.
+DONE retains the final block count and is sent only after all records publish.
 """
 from __future__ import annotations
 
@@ -41,15 +49,18 @@ MAGIC = b"Q1"
 SETUP, DATA, REPORT, DONE, ERROR = range(1, 6)
 ENVELOPE = struct.Struct("!2sBQ")
 TAG_BYTES = 16
-# tx, stream length, symbol bytes, max block symbols, ack interval ms, flags
+# tx, stream length (streaming: announced block count), symbol bytes, max block symbols, ack interval ms, flags
 SETUP_BODY = struct.Struct("!IQHHHB")
 DATA_HEADER = struct.Struct("!II")        # tx, block
+STREAM_DATA_HEADER = struct.Struct("!IIQI")  # tx, block, stream start, block length
 PAYLOAD_ID = struct.Struct("!I")          # sbn:u8 (always 0) | esi:u24
 # largest tx seen, forward datagrams received, decoded block prefix, entry count
 REPORT_HEADER = struct.Struct("!IIIH")
 ENTRY = struct.Struct("!IH")              # block, symbols still needed
 DONE_BODY = struct.Struct("!I")           # block count
 FLAG_FSYNC = 1
+FLAG_STREAM = 2
+FLAG_FINAL = 4
 ALIGNMENT = 8                             # RaptorQ symbol alignment of the codec
 MAX_DATAGRAM = 65507
 DATA_OVERHEAD = ENVELOPE.size + DATA_HEADER.size + PAYLOAD_ID.size + TAG_BYTES
@@ -135,6 +146,7 @@ class _Layout:
     parser: RecordParser | None = field(default_factory=RecordParser)
     parsed_to: int = 0                            # stream offset the parser has consumed
     last_tx: int = 0
+    streaming: bool = False
     seen: dict = field(default_factory=dict)      # block -> distinct ESIs seen in this capture
 
 
@@ -173,22 +185,35 @@ class CapturedFiles:
             layout.seen.clear()  # The receiver's capture starts over from the first datagram.
         layout.last_tx = tx
         if kind == SETUP:
-            if layout.blocks is None and len(payload) == ENVELOPE.size + SETUP_BODY.size + TAG_BYTES:
-                _tx, length, symbol_bytes, max_symbols, _ack, _flags = SETUP_BODY.unpack_from(payload, ENVELOPE.size)
+            if len(payload) == ENVELOPE.size + SETUP_BODY.size + TAG_BYTES:
+                _tx, length, symbol_bytes, max_symbols, _ack, flags = SETUP_BODY.unpack_from(payload, ENVELOPE.size)
                 if symbol_bytes and max_symbols:
-                    layout.blocks = partition(length, symbol_bytes, max_symbols)
+                    layout.streaming = bool(flags & FLAG_STREAM)
+                    if layout.blocks is None:
+                        layout.blocks = [] if layout.streaming else partition(length, symbol_bytes, max_symbols)
                     layout.symbol_bytes = symbol_bytes
             return None
         if layout.blocks is None or len(payload) < ENVELOPE.size + DATA_HEADER.size + PAYLOAD_ID.size + TAG_BYTES:
             return None
-        block_index = DATA_HEADER.unpack_from(payload, ENVELOPE.size)[1]
-        if block_index >= len(layout.blocks):
+        header = STREAM_DATA_HEADER if layout.streaming else DATA_HEADER
+        if len(payload) < ENVELOPE.size + header.size + PAYLOAD_ID.size + TAG_BYTES:
+            return None
+        values = header.unpack_from(payload, ENVELOPE.size)
+        block_index = values[1]
+        if layout.streaming:
+            _, _, start, length = values
+            if not length:
+                return None
+            while len(layout.blocks) <= block_index:
+                layout.blocks.append(None)
+            layout.blocks[block_index] = Block(start, length, -(-length // layout.symbol_bytes))
+        if block_index >= len(layout.blocks) or layout.blocks[block_index] is None:
             return None
         block = layout.blocks[block_index]
-        esi = PAYLOAD_ID.unpack_from(payload, ENVELOPE.size + DATA_HEADER.size)[0] & MAX_ESI
+        esi = PAYLOAD_ID.unpack_from(payload, ENVELOPE.size + header.size)[0] & MAX_ESI
         size = layout.symbol_bytes
         if esi < block.symbols and block.start + esi * size == layout.parsed_to and layout.parser is not None:
-            symbol = payload[ENVELOPE.size + DATA_HEADER.size + PAYLOAD_ID.size:-TAG_BYTES]
+            symbol = payload[ENVELOPE.size + header.size + PAYLOAD_ID.size:-TAG_BYTES]
             layout.parsed_to += len(symbol)
             try:
                 for event in layout.parser.feed(symbol):
@@ -221,7 +246,7 @@ class CapturedFiles:
 
 __all__ = [
     "ALIGNMENT", "Block", "CapturedFiles", "DATA", "DATA_HEADER", "DATA_OVERHEAD", "DONE", "DONE_BODY", "ENTRY",
-    "ENVELOPE", "ERROR", "FLAG_FSYNC", "FRAME_SYMBOL", "IP_UDP_BYTES", "MAX_BLOCK_BYTES", "MAX_BLOCK_SYMBOLS",
+    "ENVELOPE", "ERROR", "FLAG_FSYNC", "FLAG_STREAM", "FLAG_FINAL", "STREAM_DATA_HEADER", "FRAME_SYMBOL", "IP_UDP_BYTES", "MAX_BLOCK_BYTES", "MAX_BLOCK_SYMBOLS",
     "MAX_ESI", "MAX_REPORT_ENTRIES", "MAX_SYMBOL", "PAYLOAD_ID", "REPORT", "REPORT_HEADER", "SETUP", "SETUP_BODY",
     "TAG_BYTES", "WireError", "decode_report", "encode_report", "link_bytes", "load_key", "open_datagram",
     "partition", "record_header", "seal",

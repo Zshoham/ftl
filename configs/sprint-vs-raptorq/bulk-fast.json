@@ -1,20 +1,22 @@
 {
   "$schema": "../../schemas/experiment.schema.json",
   "schema_version": 3,
-  "name": "CPU bound: one 32 MiB file over 1 Gbit/s, 1 ms, 0.1% loss",
+  "name": "CPU bound: eight passes of a 32 MiB file over 1 Gbit/s, 1 ms, 0.1% loss",
   "seed": 42,
   "repetitions": 5,
-  "timeout_s": 60,
+  "timeout_s": 180,
   "workload": {
     "files": [
       {"path": "archive/big.bin", "size_bytes": 33554432}
-    ]
+    ],
+    "passes": 8,
+    "arrivals": {"interval_s": 0.25430727, "stddev_s": 0.14128182, "size_scaled": true, "seed": 4}
   },
   "candidates": [
     {"name": "sprint", "protocol": "sprint", "settings": {"rate_Bps": 125000000}},
-    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 125000000, "symbol_bytes": 11792, "max_block_symbols": 704}},
+    {"name": "raptorq", "protocol": "raptorq", "settings": {"rate_Bps": 125000000, "symbol_bytes": 11776, "max_block_symbols": 704}},
     {"name": "sprint-1frame", "protocol": "sprint", "settings": {"rate_Bps": 125000000, "payload_bytes": 1437}},
-    {"name": "raptorq-1frame", "protocol": "raptorq", "settings": {"rate_Bps": 125000000}}
+    {"name": "raptorq-1frame", "protocol": "raptorq", "settings": {"rate_Bps": 125000000, "symbol_bytes": 1416}}
   ],
   "network": {
     "forward": {"rate_Bps": 125000000, "latency_ms": 1, "loss_percent": 0.1, "queue_packets": 1000},

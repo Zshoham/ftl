@@ -10,7 +10,7 @@ import time
 from typing import BinaryIO
 from urllib.parse import quote, urlsplit
 
-from ftlbench.api import Files, Options
+from ftlbench.api import FileQueue, Files, Options
 
 _CHUNK_BYTES = 256 * 1024
 _MAX_RESPONSE_BYTES = 1024 * 1024
@@ -28,6 +28,26 @@ def _remaining(deadline: float) -> float:
     if remaining <= 0:
         raise TimeoutError("upload deadline exceeded")
     return remaining
+
+
+def _ready_batches(files: FileQueue, deadline: float):
+    while not files.closed:
+        _remaining(deadline)
+        ready = files.poll()
+        if ready:
+            yield ready
+        else:
+            arrival = files.next_arrival_s
+            if arrival is not None:
+                time.sleep(max(0, min(deadline, files.started + arrival) - time.monotonic()))
+
+
+def _entries(files: Files, deadline: float):
+    if isinstance(files, FileQueue):
+        for ready in _ready_batches(files, deadline):
+            yield from ready
+    else:
+        yield from files
 
 
 def _component(value: object, label: str) -> str:
@@ -142,6 +162,8 @@ def upload_ftp(source: Path, files: Files, options: Options, timeout: float) -> 
     """
     del source
     deadline = _deadline(timeout)
+    if isinstance(files, FileQueue):
+        deadline = min(deadline, files.deadline)
     host = options.get("host")
     if not isinstance(host, str) or not host or any(c in host for c in "\r\n\x00"):
         raise ValueError("FTP host is required")
@@ -182,7 +204,7 @@ def upload_ftp(source: Path, files: Files, options: Options, timeout: float) -> 
         _ftp_timeout(ftp, deadline)
         ftp.voidcmd("TYPE I")
         made: set[tuple[str, ...]] = set()
-        for entry in files:
+        for entry in _entries(files, deadline):
             parts = _relative_parts(entry.relative)
             for depth in range(1, len(parts)):
                 if parts[:depth] not in made:
@@ -230,6 +252,8 @@ def upload_http(source: Path, files: Files, options: Options, timeout: float) ->
     """
     del source
     deadline = _deadline(timeout)
+    if isinstance(files, FileQueue):
+        deadline = min(deadline, files.deadline)
     raw_url = options.get("url")
     if not isinstance(raw_url, str) or not raw_url:
         raise ValueError("HTTP url is required")
@@ -248,7 +272,10 @@ def upload_http(source: Path, files: Files, options: Options, timeout: float) ->
         raise ValueError("malformed HTTP url path")
     connection = http.client.HTTPConnection(parsed.hostname, port=port, timeout=_remaining(deadline))
     try:
-        for entry in files:
+        connection.connect()
+        for entry in _entries(files, deadline):
+            if isinstance(files, FileQueue) and connection.sock is None:
+                raise ConnectionError("HTTP server closed the persistent upload connection")
             parts = _relative_parts(entry.relative)
             body, size = _entry_file(entry)
             try:

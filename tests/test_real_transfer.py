@@ -172,6 +172,103 @@ class RealTransferTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse((root / 'out/private').exists())
 
+    # Streaming admission uses the same real authenticated UDP receiver as batch.
+    def test_streaming_reliability_modes_survive_idle_and_overlapping_arrivals(self):
+        import hashlib
+        import time
+        from unittest.mock import patch
+
+        from ftlbench.api import FileEntry, FileQueue
+        from protocols.bsr.benchmark import upload_bsr
+        from protocols.bsr.transfer import _Sender
+
+        for mode in ("stop-and-wait", "selective-repeat", "bsr"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.setup_files(root)
+                payloads = (b"first commit before idle", bytes(range(256)) * 256, b"overlap")
+                names = ("nested/first", "nested/second", "third")
+                entries = []
+                for index, (name, content) in enumerate(zip(names, payloads)):
+                    path = root / "input" / str(index)
+                    path.write_bytes(content)
+                    entries.append(FileEntry(name, path, len(content), hashlib.sha256(content).hexdigest()))
+                (root / "input/not-offered").write_bytes(b"must not be sent")
+                protocol_options = json.loads((root / "options.json").read_text())
+                protocol_options.pop("$schema")
+                protocol_options["send_rate_Bps"] = 80000
+                admissions = []
+                original_admit = _Sender.admit
+                original_emit = _Sender.emit
+                finishes = []
+
+                def record_admission(sender):
+                    active_before = tuple(sender.active)
+                    admitted = original_admit(sender)
+                    if admitted:
+                        admissions.append((sender.session, sender.next_id - 1,
+                                           sender.completed_files, active_before,
+                                           time.monotonic() - queue.started))
+                    return admitted
+
+                def record_emit(sender, kind, payload, body=b""):
+                    from protocols.bsr import wire
+                    if kind == wire.FIN:
+                        self.assertTrue(queue.closed)
+                        self.assertFalse(sender.active)
+                        self.assertEqual(sender.completed_files, 3)
+                        finishes.append((sender.session, payload["file_count"]))
+                    return original_emit(sender, kind, payload, body)
+
+                with process(self.receiver_args(root, "--idle-timeout", ".4"), "Listening on ") as (_, ready):
+                    queue = FileQueue(entries, (.1, .9, .95), 12)
+                    with patch.object(_Sender, "admit", record_admission), \
+                            patch.object(_Sender, "emit", record_emit):
+                        metrics = upload_bsr(
+                            root / "input", queue,
+                            {"to": ready.split()[-1], "key_file": root / "key",
+                             "protocol_options": protocol_options},
+                            12, mode=mode,
+                        )
+                self.assertTrue(queue.closed)
+                self.assertEqual(metrics["completed_files"], 3)
+                self.assertEqual(metrics["committed_bytes"], sum(map(len, payloads)))
+                self.assertEqual(len({record[0] for record in admissions}), 1)
+                self.assertEqual([record[1] for record in admissions], [0, 1, 2])
+                self.assertTrue(finishes)
+                self.assertTrue(all(session == admissions[0][0] and count == 3
+                                    for session, count in finishes))
+                self.assertEqual(admissions[1][2], 1, "initial file must commit before the idle gap ends")
+                self.assertIn(1, admissions[2][3], "new arrivals must not wait for the active file to commit")
+                for record, arrival in zip(admissions, (.1, .9, .95)):
+                    self.assertGreaterEqual(record[4], arrival)
+                for name, content in zip(names, payloads):
+                    self.assertEqual((root / "out" / name).read_bytes(), content)
+                self.assertEqual(
+                    sorted(path.relative_to(root / "out").as_posix()
+                           for path in (root / "out").rglob("*") if path.is_file()),
+                    sorted(names),
+                )
+
+    def test_streaming_sender_enforces_total_deadline_during_idle_gap(self):
+        import hashlib
+        from ftlbench.api import FileEntry, FileQueue
+        from protocols.bsr.benchmark import upload_bsr
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.setup_files(root)
+            path = root / "input/future"
+            path.write_bytes(b"not yet offered")
+            entry = FileEntry("future", path, path.stat().st_size,
+                              hashlib.sha256(path.read_bytes()).hexdigest())
+            with process(self.receiver_args(root), "Listening on ") as (_, ready):
+                queue = FileQueue([entry], [5], .3)
+                with self.assertRaises(TimeoutError):
+                    upload_bsr(root / "input", queue,
+                               {"to": ready.split()[-1], "key_file": root / "key"}, 10)
+            self.assertFalse((root / "out/future").exists())
+
 
 if __name__ == '__main__':
     unittest.main()

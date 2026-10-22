@@ -55,7 +55,7 @@ The experiment's name as recorded on every result row.
 One candidate's transfer of the whole workload to a fresh, empty receiver. Trials of one repetition share a trial label and seed across candidates.
 
 **Workload**:
-A fixed set of generated files offered in each trial, optionally repeated as several **passes** within one protocol session.
+A planned set of generated files offered in each trial, either up front or gradually on an arrival schedule, optionally repeated as several **passes** within one protocol session.
 
 **Result row**:
 One trial's observation: candidate, protocol, settings digest, scenario, trial, status, verification, elapsed time, delivered bytes, goodput, directional wire bytes, error, and the capture-derived metrics.
@@ -65,7 +65,7 @@ Transfer payload that reached the receiver for the first time, over time; retran
 _Avoid_: Forward rate (that is every wire byte)
 
 **Time to delivery**:
-How long after the adapter started a file became whole at its final path on the receiver.
+How long after a file was offered it became whole at its final path on the receiver, including queueing and transmission but excluding time before its arrival.
 
 **Result artifacts**:
 `results.json`, `results.jsonl` and `results.csv` hold the same rows; `manifest.json` records the result schema and environment; `statistics.json` holds every number the report states.

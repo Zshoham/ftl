@@ -61,6 +61,15 @@ Invariants:
 - Take secrets by environment-variable name or local file path; bound and redact error text.
 - Reap child processes and process groups on every exit path (`stop_process` helps).
 
+For arrival workloads, opt in with `Protocol(..., streaming=True)`. The adapter then receives a `FileQueue` (also exported by `ftlbench.api`), rather than a snapshot sequence:
+
+- `poll()` returns newly available `FileEntry` values without blocking. `wait()` waits for the next ready batch; iteration blocks and consumes entries once. Do not turn the queue into a list before sending.
+- `closed` means no future arrivals remain. An empty poll with `closed == False` is an idle gap, not end of input. Finish only after closure and delivery of all admitted files.
+- `started`, `deadline` and `next_arrival_s` expose the monotonic origin, total deadline and next scheduled offset. Keep socket feedback and repairs running while waiting for arrivals.
+- `total_files` and `total_bytes` describe the planned workload for counts and capacity limits, not permission to transmit future files.
+
+Keep connections and transfer state alive across idle gaps and admit ready files while previous ones are in flight where the protocol supports it. Fixed-input native clients may retain command boundaries while reusing their transport; document that distinction. Protocols without the capability are rejected during experiment validation, before a run directory exists.
+
 An adapter may return a mapping of counters, or `None`. Wire bytes, frames and lost frames are measured from the captures at both ends of the link, never taken from the adapter. Counters the protocol wants recorded must be declared as telemetry:
 
 ```python

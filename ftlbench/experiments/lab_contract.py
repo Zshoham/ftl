@@ -46,7 +46,7 @@ class WorkerConfig:
     ``environment`` and ``redact`` may carry secret values.
     """
 
-    VERSION = 3
+    VERSION = 4
 
     config_path: str
     protocol: str
@@ -65,6 +65,7 @@ class WorkerConfig:
     redact: tuple[str, ...]
     protocol_options: Mapping[str, Any]
     files: tuple[Mapping[str, Any], ...]
+    arrival_s: tuple[float, ...] = ()
 
     def to_json(self) -> str:
         return json.dumps({"version": self.VERSION, **asdict(self)}, indent=2, sort_keys=True) + "\n"
@@ -84,6 +85,7 @@ class WorkerConfig:
         payload["redact"] = tuple(payload["redact"])
         payload["protocol_modules"] = tuple(payload["protocol_modules"])
         payload["files"] = tuple(payload["files"])
+        payload["arrival_s"] = tuple(payload["arrival_s"])
         return cls(**payload)
 
 

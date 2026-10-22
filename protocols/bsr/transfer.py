@@ -325,7 +325,7 @@ def _walk_directory(directory, root, excluded):
 
 
 class _Sender:
-    def __init__(self, args):
+    def __init__(self, args, *, file_queue=None, deadline=None):
         self.args = args
         supplied = json.loads(Path(args.config).read_text()) if args.config else {}
         self.mode = args.mode
@@ -355,7 +355,11 @@ class _Sender:
         self.last_control = -math.inf
         self.next_ping = 0.0
         self.ping_interval = min(10, args.timeout / 3)
-        self.scan = iter(_walk(args.paths, args.state_dir))
+        # CLI scans a finite batch; benchmark queues supply only arrived entries.
+        self.file_queue = file_queue
+        self.deadline = deadline
+        self.pending = deque()
+        self.scan = iter(_walk(args.paths, args.state_dir)) if file_queue is None else None
         self.candidate = None
         self.scan_exhausted = False
         self.finishing = self.finished = False
@@ -440,11 +444,18 @@ class _Sender:
         if self.scan_exhausted:
             return False
         if self.candidate is None:
-            try:
-                self.candidate = next(self.scan)
-            except StopIteration:
-                self.scan_exhausted = True
-                return False
+            if self.file_queue is not None:
+                if not self.pending:
+                    self.scan_exhausted = self.file_queue.closed
+                    return False
+                entry = self.pending.popleft()
+                self.candidate = entry.path, entry.relative
+            else:
+                try:
+                    self.candidate = next(self.scan)
+                except StopIteration:
+                    self.scan_exhausted = True
+                    return False
         path, name = self.candidate
         size = path.stat(follow_symlinks=False).st_size
         estimate = size + STREAM_OVERHEAD_BYTES
@@ -466,6 +477,10 @@ class _Sender:
         try:
             while not self.finished:
                 now = self.loop.now
+                if self.deadline is not None and time.monotonic() >= self.deadline:
+                    raise TimeoutError("trial deadline exceeded")
+                if self.file_queue is not None:
+                    self.pending.extend(self.file_queue.poll())
                 if now - self.last_receive > self.args.timeout:
                     raise TransferError("receiver timed out; uncommitted source files remain unchanged")
                 if self.key is None and now - self.last_control >= 1:
@@ -484,7 +499,13 @@ class _Sender:
                     if now - self.last_control >= 1:
                         self.emit(wire.FIN, {"file_count": self.next_id})
                         self.last_control = now
-                self.loop.step(self.receive, maximum_wait=0 if admitted else .02)
+                maximum_wait = 0 if admitted else .02
+                if self.deadline is not None:
+                    maximum_wait = min(maximum_wait, max(0, self.deadline - time.monotonic()))
+                if self.file_queue is not None and self.file_queue.next_arrival_s is not None:
+                    maximum_wait = min(maximum_wait, max(
+                        0, self.file_queue.started + self.file_queue.next_arrival_s - time.monotonic()))
+                self.loop.step(self.receive, maximum_wait=maximum_wait)
             elapsed = self.loop.now
             return {"completed_files": self.completed_files, "committed_bytes": self.completed_bytes,
                     "elapsed_s": elapsed, "goodput_Bps": self.completed_bytes / elapsed,

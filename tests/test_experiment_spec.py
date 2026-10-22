@@ -68,6 +68,53 @@ class ExperimentSpecTests(unittest.TestCase):
             with self.subTest(passes=passes), self.assertRaises(ValueError):
                 resolve_experiment(invalid)
 
+    def test_streaming_schedule_spans_passes_and_survives_saved_document(self):
+        spec = self.spec()
+        spec["workload"].update(passes=3, arrivals={"interval_s": 2})
+        fixed = resolve_experiment(spec)
+        self.assertEqual(fixed.arrival_times, (0, 2, 4, 6, 8, 10))
+        spec["workload"]["arrivals"]["stddev_s"] = .5
+        jittered = resolve_experiment(spec)
+        restored = resolve_experiment(jittered.document)
+        self.assertEqual(restored.arrival_times, jittered.arrival_times)
+        self.assertNotEqual(jittered.arrival_times, fixed.arrival_times)
+        spec["seed"] += 1
+        self.assertNotEqual(resolve_experiment(spec).arrival_times, jittered.arrival_times)
+
+    def test_size_scaled_arrivals_follow_previous_file_across_pass_boundaries(self):
+        spec = self.spec()
+        spec["workload"].update(passes=3, arrivals={"interval_s": 2, "size_scaled": True})
+        experiment = resolve_experiment(spec)
+        # The nonempty file is twice the mean size; the empty file adds no gap.
+        self.assertEqual(experiment.arrival_times, (0, 4, 4, 8, 8, 12))
+        spec["workload"]["files"] = [{"path": "empty", "size_bytes": 0}]
+        with self.assertRaisesRegex(ValueError, "at least one nonempty"):
+            resolve_experiment(spec)
+
+    def test_arrival_seed_is_independent_of_content_seed(self):
+        spec = self.spec()
+        spec["workload"]["arrivals"] = {"interval_s": 2, "stddev_s": 1, "seed": 4}
+        first = resolve_experiment(spec)
+        spec["seed"] += 1
+        self.assertEqual(resolve_experiment(spec).arrival_times, first.arrival_times)
+        spec["workload"]["arrivals"]["seed"] = 5
+        self.assertNotEqual(resolve_experiment(spec).arrival_times, first.arrival_times)
+        self.assertEqual(resolve_experiment(first.document).arrival_times, first.arrival_times)
+
+    def test_invalid_arrivals_and_unreachable_final_arrival_are_rejected(self):
+        for arrivals in ({}, {"interval_s": 0}, {"interval_s": True},
+                         {"interval_s": float("inf")}, {"interval_s": 1, "stddev_s": -1},
+                         {"interval_s": 1, "stddev_s": float("nan")},
+                         {"interval_s": 1, "distribution": "normal"},
+                         {"interval_s": 1, "size_scaled": 1},
+                         {"interval_s": 1, "size_scaled": "true"},
+                         {"interval_s": 1, "seed": -1}, {"interval_s": 1, "seed": True},
+                         {"interval_s": 60}):
+            spec = self.spec()
+            spec["workload"]["arrivals"] = arrivals
+            with self.subTest(arrivals=arrivals), self.assertRaises(ValueError):
+                resolve_experiment(spec)
+
     def test_ambiguous_paths_cannot_escape_or_overwrite_generated_files(self):
         for paths in (("../outside",), ("/absolute",), ("a/./b",), ("a//b",),
                       ("a", "a"), ("a", "a/b")):

@@ -52,6 +52,8 @@ import socket
 import sys
 import time
 
+from ftlbench.api import FileQueue
+
 from protocols.sprint.transfer import SourceStream, TransferError, parse_address, walk_sources
 
 from . import wire
@@ -144,18 +146,24 @@ class _Outgoing:
 
 class Sender:
     def __init__(self, to, key, entries, options: RaptorQOptions, timeout):
+        self.queue = entries if isinstance(entries, FileQueue) else None
         self.deadline = time.monotonic() + timeout
+        if self.queue is not None:
+            self.deadline = min(self.deadline, self.queue.deadline)
+        if self.queue is not None and options.symbol_bytes + wire.DATA_OVERHEAD + 12 > wire.MAX_DATAGRAM:
+            raise TransferError("streaming symbol exceeds maximum UDP datagram")
         self.key = key
         self.options = options
         self.peer = parse_address(to)
         self.session = (int(time.time()) << 32) | secrets.randbits(32)
-        self.stream = SourceStream(entries)
+        self.stream = SourceStream([] if self.queue is not None else entries)
         self.files = len(self.stream.records)
         self.blocks = [_Outgoing(block) for block in
                        wire.partition(self.stream.length, options.symbol_bytes, options.max_block_symbols)]
-        largest = max((item.block.symbols for item in self.blocks), default=1) * options.symbol_bytes
+        largest = (options.max_block_symbols if self.queue is not None else
+                   max((item.block.symbols for item in self.blocks), default=1)) * options.symbol_bytes
         self.window = max(1, min(wire.MAX_REPORT_ENTRIES, options.window_bytes // largest))
-        self.setup_flags = wire.FLAG_FSYNC if options.fsync else 0
+        self.setup_flags = (wire.FLAG_FSYNC if options.fsync else 0) | (wire.FLAG_STREAM if self.queue is not None else 0)
         self.ack_ms = max(1, min(65535, round(options.ack_interval_s * 1000)))
         self.probe_interval = options.ack_interval_s / 4
         self.tx = 0
@@ -180,6 +188,24 @@ class Sender:
         self.socket.connect(self.peer)
         self.socket.setblocking(False)
 
+    def _arrivals(self):
+        if self.queue is None:
+            return
+        entries = self.queue.poll()
+        if not entries:
+            return
+        start, first = self.stream.length, len(self.stream.records)
+        self.stream.append((entry.relative, entry.path) for entry in entries)
+        self.files = len(self.stream.records)
+        for block in wire.partition(self.stream.length - start, self.options.symbol_bytes,
+                                    self.options.max_block_symbols):
+            self.blocks.append(_Outgoing(wire.Block(start + block.start, block.length, block.symbols)))
+        if self.encoder is None:
+            self.encoder = Encoder(self.stream.records, self.options.symbol_bytes + wire.PAYLOAD_ID.size)
+        else:
+            self.encoder.append(self.stream.records[first:])
+        self.setups_sent = 0
+
     @property
     def loss(self):
         return self.lost / self.counted
@@ -187,15 +213,22 @@ class Sender:
     def _setup(self):
         self.tx += 1
         self.sent_at.append(time.monotonic())
-        body = wire.SETUP_BODY.pack(self.tx, self.stream.length, self.options.symbol_bytes,
-                                    self.options.max_block_symbols, self.ack_ms, self.setup_flags)
+        flags = self.setup_flags
+        if self.queue is not None and self.queue.closed:
+            flags |= wire.FLAG_FINAL
+        length = len(self.blocks) if self.queue is not None else self.stream.length
+        body = wire.SETUP_BODY.pack(self.tx, length, self.options.symbol_bytes,
+                                    self.options.max_block_symbols, self.ack_ms, flags)
         return wire.seal(self.key, wire.SETUP, self.session, body)
 
     def _symbol(self, index, packet):
         self.tx += 1
         self.sent_at.append(time.monotonic())
         self.blocks[index].sends.append(self.tx)
-        return wire.seal(self.key, wire.DATA, self.session, wire.DATA_HEADER.pack(self.tx, index) + packet)
+        block = self.blocks[index].block
+        header = (wire.STREAM_DATA_HEADER.pack(self.tx, index, block.start, block.length)
+                  if self.queue is not None else wire.DATA_HEADER.pack(self.tx, index))
+        return wire.seal(self.key, wire.DATA, self.session, header + packet)
 
     def _source(self, index):
         state = self.blocks[index]
@@ -320,7 +353,8 @@ class Sender:
                     continue
                 self._report(*report)
             elif kind == wire.DONE:
-                if len(body) == wire.DONE_BODY.size and wire.DONE_BODY.unpack(body)[0] == len(self.blocks):
+                if (len(body) == wire.DONE_BODY.size and wire.DONE_BODY.unpack(body)[0] == len(self.blocks)
+                        and (self.queue is None or self.queue.closed)):
                     self.done = True
                     return
             elif kind == wire.ERROR:
@@ -347,7 +381,8 @@ class Sender:
         listed = dict(entries)
         # The receiver lists every undecoded block of its window, so an unlisted one decoded.
         for index in range(self.prefix, min(count, self.prefix + wire.MAX_REPORT_ENTRIES, self.current)):
-            if index not in listed:
+            if (index not in listed and self.blocks[index].sends
+                    and self.blocks[index].sends[-1] <= largest_tx):
                 self._finish(index)
         now = time.monotonic()
         for index, needed in entries:
@@ -424,6 +459,7 @@ class Sender:
                 now = time.monotonic()
                 if now >= self.deadline:
                     raise TimeoutError("raptorq transfer deadline exceeded")
+                self._arrivals()
                 self._receive()
                 if self.encoder is not None:
                     self._collect()
@@ -446,6 +482,8 @@ class Sender:
                 else:
                     wait = max(0.0, self.next_probe - now)
                 wait = min(wait, 0.05, max(0.0, self.deadline - now))
+                if self.queue is not None and self.queue.next_arrival_s is not None:
+                    wait = min(wait, max(0.0, self.queue.started + self.queue.next_arrival_s - now))
                 select.select([self.socket] if self.encoder is None else [self.socket, self.encoder], [], [], wait)
             elapsed = time.monotonic() - started
             return {
@@ -496,6 +534,10 @@ class _Session:
         self.peer = peer
         self.session = session
         self.blocks: list[wire.Block] | None = None
+        self.streaming = False
+        self.final = True
+        self.max_symbols = 0
+        self.setup_tx = 0
         self.symbol_bytes = 0
         self.early = []               # (block, packet) that arrived before SETUP
         self.incoming: dict[int, _Incoming] = {}
@@ -525,18 +567,36 @@ class _Session:
             raise TransferError("malformed SETUP")
         tx, length, symbol_bytes, max_symbols, ack_ms, flags = wire.SETUP_BODY.unpack(body)
         self.largest_tx = max(self.largest_tx, tx)
+        if tx < self.setup_tx:
+            return
+        self.setup_tx = tx
         if self.blocks is None:
             if (not symbol_bytes or symbol_bytes % wire.ALIGNMENT or not 1 <= max_symbols <= wire.MAX_BLOCK_SYMBOLS
                     or symbol_bytes * max_symbols > wire.MAX_BLOCK_BYTES or ack_ms == 0):
                 raise TransferError("inconsistent SETUP")
-            self.blocks = wire.partition(length, symbol_bytes, max_symbols)
+            self.streaming = bool(flags & wire.FLAG_STREAM)
+            self.final = not self.streaming
+            self.max_symbols = max_symbols
+            self.blocks = [] if self.streaming else wire.partition(length, symbol_bytes, max_symbols)
             self.symbol_bytes = symbol_bytes
             self.ack_interval = ack_ms / 1000
             self.fsync = bool(flags & wire.FLAG_FSYNC)
             early, self.early = self.early, []
             self.held = 0
-            for index, packet in early:
-                self._symbol(index, packet)
+            if self.streaming:
+                self.blocks.extend([None] * length)
+            for data in early:
+                self.on_data(data, now)
+        if self.streaming:
+            if (symbol_bytes != self.symbol_bytes or max_symbols != self.max_symbols
+                    or not flags & wire.FLAG_STREAM or (self.final and length != len(self.blocks))):
+                raise TransferError("inconsistent streaming SETUP")
+            if length > len(self.blocks):
+                self.blocks.extend([None] * (length - len(self.blocks)))
+            if flags & wire.FLAG_FINAL:
+                if length != len(self.blocks):
+                    raise TransferError("inconsistent final block count")
+                self.final = True
         self._check_complete(now)
         if not self.done:
             self.report_due = True
@@ -546,12 +606,28 @@ class _Session:
             raise TransferError("empty DATA")
         tx, index = wire.DATA_HEADER.unpack_from(body)
         self.largest_tx = max(self.largest_tx, tx)
-        packet = body[wire.DATA_HEADER.size:]
         if self.blocks is None:
-            if self.held + len(packet) <= self.receiver.max_buffer_bytes:
-                self.early.append((index, bytes(packet)))
-                self.held += len(packet)
+            if self.held + len(body) <= self.receiver.max_buffer_bytes:
+                self.early.append(bytes(body))
+                self.held += len(body)
             return
+        if self.streaming:
+            if len(body) <= wire.STREAM_DATA_HEADER.size + wire.PAYLOAD_ID.size:
+                raise TransferError("empty streaming DATA")
+            _, _, start, length = wire.STREAM_DATA_HEADER.unpack_from(body)
+            if not 0 < length <= self.symbol_bytes * self.max_symbols:
+                raise TransferError("invalid streaming block length")
+            if index >= len(self.blocks):
+                if self.final or index > len(self.blocks) + wire.MAX_REPORT_ENTRIES:
+                    raise TransferError("DATA beyond streaming window")
+                self.blocks.extend([None] * (index + 1 - len(self.blocks)))
+            block = wire.Block(start, length, -(-length // self.symbol_bytes))
+            if self.blocks[index] is not None and self.blocks[index] != block:
+                raise TransferError("streaming block layout changed")
+            self.blocks[index] = block
+            packet = body[wire.STREAM_DATA_HEADER.size:]
+        else:
+            packet = body[wire.DATA_HEADER.size:]
         self._symbol(index, packet)
         self._check_complete(now)
 
@@ -565,6 +641,8 @@ class _Session:
         if index < self.block:
             return
         block, size = blocks[index], self.symbol_bytes
+        if self.streaming and index == self.block and block.start + self.esi * size != self.parser.offset:
+            raise TransferError("noncontiguous streaming block")
         esi, symbol = payload_id, packet[wire.PAYLOAD_ID.size:]
         last = block.length - (block.symbols - 1) * size
         if len(symbol) != (last if esi == block.symbols - 1 else size):
@@ -578,7 +656,8 @@ class _Session:
             return
         if esi < block.symbols:
             previous_block, previous_esi = self.last_source
-            if previous_esi + 1 < blocks[previous_block].symbols:
+            previous = blocks[previous_block]
+            if previous is None or previous_esi + 1 < previous.symbols:
                 successor = (previous_block, previous_esi + 1)
             else:
                 successor = (previous_block + 1, 0)
@@ -609,6 +688,8 @@ class _Session:
             if state is None:
                 return
             block = blocks[self.block]
+            if self.streaming and block.start + min(self.esi * size, block.length) != self.parser.offset:
+                raise TransferError("noncontiguous streaming block")
             if state.decoded is not None:
                 self._consume(memoryview(state.decoded)[self.esi * size:])
             else:
@@ -658,7 +739,7 @@ class _Session:
             os.close(parent)
 
     def _check_complete(self, now):
-        if self.done or self.blocks is None or self.block < len(self.blocks):
+        if self.done or not self.final or self.blocks is None or self.block < len(self.blocks):
             return
         if not self.parser.idle:
             raise TransferError("stream ended inside a file record")
@@ -681,7 +762,8 @@ class _Session:
         for index in range(self.block, min(len(self.blocks), self.block + wire.MAX_REPORT_ENTRIES)):
             state = self.incoming.get(index)
             if state is None:
-                entries.append((index, self.blocks[index].symbols))
+                block = self.blocks[index]
+                entries.append((index, block.symbols if block is not None else 1))
             elif state.decoded is None:
                 entries.append((index, max(1, self.blocks[index].symbols - len(state.esis))))
         return entries

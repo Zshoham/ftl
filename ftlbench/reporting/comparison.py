@@ -740,7 +740,8 @@ def _comparison_table(
 
 
 _DELIVERY_TIMES = (
-    ("from_start", "From start"), ("from_first_packet", "From first packet"), ("transfer", "Transfer"),
+    ("from_start", "From start"), ("from_arrival", "From arrival"),
+    ("from_first_packet", "From first packet"), ("transfer", "Transfer"),
 )
 # Stacked parts of one delivery bar: (fill, legend label).
 _DELIVERY_PARTS = {
@@ -789,9 +790,12 @@ def _delivery_figure(analysis: _Analysis, order: list[str], spec: Mapping[str, A
     records, candidates, sizes = _delivery_records(analysis, order, spec)
     if not records:
         return ""
+    streaming = "arrivals" in _mapping(spec.get("workload"))
+    measure = "from_arrival" if streaming else "from_start"
+    origin_label = "file's scheduled arrival" if streaming else "upload adapter's start"
     ends = [value for record in records.values()
-            for value in (_delivery_mean(record, "from_start"),
-                          _number(_mapping(record.get("from_start")).get("ci_high")))
+            for value in (_delivery_mean(record, measure),
+                          _number(_mapping(record.get(measure)).get("ci_high")))
             if value is not None]
     ticks = _axis_ticks(max(ends, default=0.0))
     span = ticks[-1] or 1.0
@@ -811,7 +815,7 @@ def _delivery_figure(analysis: _Analysis, order: list[str], spec: Mapping[str, A
         cursor += _DELIVERY_HEADER
         for candidate in candidates:
             record = records.get((candidate, path))
-            total = _delivery_mean(record, "from_start")
+            total = _delivery_mean(record, measure)
             center = cursor + _DELIVERY_STEP / 2
             cursor += _DELIVERY_STEP
             parts.append(_chart_text(_LABEL_RIGHT, center + 4, _esc(candidate), "11", "muted", "end"))
@@ -821,7 +825,7 @@ def _delivery_figure(analysis: _Analysis, order: list[str], spec: Mapping[str, A
                 continue
             after_first = _delivery_mean(record, "from_first_packet")
             transfer = _delivery_mean(record, "transfer")
-            first = total if after_first is None else min(after_first, total)
+            first = total if streaming or after_first is None else min(after_first, total)
             segments = [("startup", total - first)]
             if transfer is None:
                 segments.append(("unsplit", first))
@@ -839,7 +843,7 @@ def _delivery_figure(analysis: _Analysis, order: list[str], spec: Mapping[str, A
                            f'width="{max(x1 - x0, 0.8):.1f}" height="{_DELIVERY_BAR}" '
                            f'fill="var(--{_DELIVERY_PARTS[name][0]})"/>')
                 left += seconds
-            interval = _mapping(record.get("from_start"))
+            interval = _mapping(record.get(measure))
             low, high = _number(interval.get("ci_low")), _number(interval.get("ci_high"))
             if (_integer(interval.get("n")) or 0) >= 2 and low is not None and high is not None and high > low:
                 bar.append(
@@ -848,7 +852,7 @@ def _delivery_figure(analysis: _Analysis, order: list[str], spec: Mapping[str, A
                     f'<line x1="{position(high):.1f}" y1="{center - 4:.1f}" x2="{position(high):.1f}" '
                     f'y2="{center + 4:.1f}" stroke="var(--ink)" stroke-width="1"/>'
                 )
-            detail = (f"{candidate}, {path}: {total:,.2f} s from the adapter start"
+            detail = (f"{candidate}, {path}: {total:,.2f} s from the {origin_label}"
                       + ("" if transfer is None else f", {transfer:,.2f} s of it moving the file"))
             spoken.append(detail)
             value = f"{total:,.1f} s" + ("" if transfer is None else f" \u00b7 moving {transfer:,.1f} s")
@@ -861,7 +865,7 @@ def _delivery_figure(analysis: _Analysis, order: list[str], spec: Mapping[str, A
         "fig-delivery", int(bottom + _AXIS_SPACE),
         "Mean time to delivery of each workload file, split into waiting and moving the file",
         _esc("; ".join(spoken)),
-        legend + _chart_axis(ticks, position, top, bottom, "Seconds from the upload adapter's start")
+        legend + _chart_axis(ticks, position, top, bottom, f"Seconds from the {origin_label}")
         + "".join(parts),
     )
     passes = max((_integer(record.get("passes")) or 1 for record in records.values()), default=1)
@@ -877,6 +881,13 @@ def _delivery_figure(analysis: _Analysis, order: list[str], spec: Mapping[str, A
         "packet; salmon is the wait before the file's own first packet (connection setup and earlier "
         "files); dark blue is the file's own transfer."
     )
+    if streaming:
+        caption = (
+            '<span class="label">Figure 1b.</span> Mean time from each file\'s scheduled arrival '
+            "until publication at the receiver, over verified trials; production gaps are excluded. "
+            f"The whisker is the {_esc(analysis.interval_name)}. Salmon is queueing after arrival "
+            "before the file's first packet; dark blue is transfer."
+        )
     if passes > 1:
         caption += (f" Each trial offers every file {passes} times: a bar is the mean over those "
                     "copies within each trial, then across trials, so it includes queueing behind "
@@ -911,9 +922,10 @@ def _delivery_values(records: Mapping[tuple[str, str], Mapping[str, Any]], candi
     ]
     table = _table(
         ["File", "Size", "Candidate", *(f"{label} (s)" for _, label in _DELIVERY_TIMES)],
-        rows, "Mean seconds to delivery behind Figure 1b, interval in brackets. From first packet "
-              "counts from the trial's first packet; transfer from the file's own first packet.",
-        align="lnknnn", key="delivery-values",
+        rows, "Mean seconds to delivery behind Figure 1b, interval in brackets. From arrival "
+              "counts from each file's scheduled availability; from first packet counts from the "
+              "trial's first packet; transfer from the file's own first packet.",
+        align="lnknnnn", key="delivery-values",
     )
     return f'<details class="values"><summary>Exact values</summary>{table}</details>'
 
@@ -1985,6 +1997,13 @@ def _conditions_band(spec: Mapping[str, Any]) -> str:
         if total is not None:
             workload += f" \u00b7 {_format_size(total)} offered per trial"
         items.append(("Workload", _esc(workload)))
+    if arrivals := _mapping(_mapping(spec.get("workload")).get("arrivals")):
+        interval = _format_seconds(_number(arrivals.get("interval_s")))
+        deviation = _number(arrivals.get("stddev_s")) or 0
+        scaling = "Size-scaled " if arrivals.get("size_scaled") else ""
+        items.append(("File arrivals", _esc(
+            f"{scaling}normal gaps: mean {interval}, stddev {_format_seconds(deviation)} (clamped at zero)"
+            if deviation else f"{scaling}fixed gaps: {interval}")))
     cells = "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in items)
     return f'<dl class="band" aria-label="Configured conditions">{cells}</dl>'
 
@@ -2003,6 +2022,12 @@ def _conditions(spec: Mapping[str, Any]) -> str:
         ("Experiment seed", _esc(_integer(spec.get("seed")))),
         ("Trial timeout", _format_seconds(_number(spec.get("timeout_s")))),
     ]
+    if arrivals := _mapping(_mapping(spec.get("workload")).get("arrivals")):
+        facts.append(("File arrivals", _esc(
+            f"Interval {_format_seconds(_number(arrivals.get('interval_s')))}, "
+            f"stddev {_format_seconds(_number(arrivals.get('stddev_s')) or 0)}; "
+            f"{'scaled by previous file size; ' if arrivals.get('size_scaled') else ''}"
+            f"arrival seed {arrivals.get('seed', spec.get('seed'))}, independent of receiver completion")))
     items = "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in facts)
     return (
         f"{_link_table(spec)}<h3>Workload and run settings</h3>"
