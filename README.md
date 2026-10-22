@@ -2,7 +2,7 @@
 
 `ftlbench` benchmarks and compares file-transfer protocols under controlled network conditions.
 
-An experiment document names a set of generated files, a set of candidate protocol configurations and the link between sender and receiver (rate, one-way latency, loss and queue size in each direction). `ftlbench run` transfers the files with every candidate's real implementation, repeatedly, each trial in fresh Linux network namespaces with `tc netem` shaping the link, captures both ends of the link, verifies every received file by SHA-256, and writes the raw results, statistics and a self-contained HTML report.
+An experiment document names a set of generated files, a set of candidate protocol configurations and the link between sender and receiver (rate, one-way latency, loss and queue size in each direction). Files can be offered up front or released gradually on a seeded arrival schedule. `ftlbench run` transfers the files with every candidate's real implementation, repeatedly, each trial in fresh Linux network namespaces with `tc netem` shaping the link, captures both ends of the link, verifies every received file by SHA-256, and writes the raw results, statistics and a self-contained HTML report.
 
 Protocols are plugins. The default set in `protocols/` (HTTP, rsync, SCP, FTP, three UDP reliability strategies, Sprint and RaptorQ) is installed alongside ftlbench and registers the same way any other protocol package does; your own protocols can live anywhere (see [Protocols](#protocols)).
 
@@ -30,9 +30,9 @@ Each finished trial prints one progress line; the command ends with the path of 
 
 ## Scenarios
 
-`configs/` holds five scenarios. Every one runs all nine default protocols, so each answers "which protocol suits this kind of transfer". Four share one mixed workload, 1,900,544 B in 14 files (a 1 MiB archive, four 200 KiB photos, eight 4 KiB notes and an empty file), so they compare the same transfer across networks; the fifth changes the workload instead.
+`configs/` holds six streaming scenarios, each running all nine default protocols. Four share one mixed workload, 1,900,544 B in 14 files (a 1 MiB archive, four 200 KiB photos, eight 4 KiB notes and an empty file), so they compare the same offered workload across networks; `small-files.json` changes the workload instead.
 
-| Config | Scenario | Forward / reverse link | Latency (one way) | Loss | Run time |
+| Config | Scenario | Forward / reverse link | Latency (one way) | Loss | Historical batch run time |
 |---|---|---|---|---|---|
 | `lan.json` | baseline: protocol and CPU overhead on a fast, clean network | 12,500,000 / 12,500,000 B/s | 0.5 ms | 0% | ~2 min |
 | `broadband.json` | upload over a home connection | 1,250,000 / 6,250,000 B/s | 15 ms | 0.1% | ~5 min |
@@ -40,11 +40,15 @@ Each finished trial prints one progress line; the command ends with the path of 
 | `long-haul.json` | long-delay satellite path with a very narrow return channel | 4,000,000 / 8,750 B/s | 300 ms | 1% | ~20 min |
 | `small-files.json` | per-file cost: 25 passes of six files from 0 to 64 KiB (2,726,400 B in 150 files) | 2,500,000 / 2,500,000 B/s | 25 ms | 0.01% | ~10 min |
 
-Run times are estimated from one measured repetition of each scenario on one host, in which every trial verified except one: on `long-haul.json` stop-and-wait needs a 600 ms round trip per 1,200-byte datagram and cannot deliver the workload within the 180 s timeout, so it is recorded as a timeout. That failure is the scenario's point, not a fault.
+These run-time estimates were measured with the earlier upfront workloads, not the current arrival schedules. In that run every trial verified except one: on `long-haul.json` stop-and-wait needs a 600 ms round trip per 1,200-byte datagram and cannot deliver the workload within the 180 s timeout, so it is recorded as a timeout. Streaming does not remove that limitation.
 
-The datagram protocols have no congestion control, so each scenario tunes them to its link. The reliable family (stop-and-wait, selective repeat, BSR) sends 1,200-byte payloads at about 95% of the forward rate, keeps its feedback within the return channel (4,000 B/s on `long-haul.json`) and uses a retry timeout above the round trip. Sprint and RaptorQ are paced at the forward rate; on the lossy links they use single-frame datagrams (Sprint `payload_bytes` 1437, RaptorQ's default 1,432-byte symbols), where losing one of eight fragments would lose a whole datagram, and on the others eight-fragment ones (Sprint's default, RaptorQ `symbol_bytes` 11792 with `max_block_symbols` 704). The TCP protocols run with their defaults. Copy a config and change its `network` to explore other conditions; retune the datagram protocols when you do.
+The datagram protocols have no congestion control, so each scenario tunes them to its link. The reliable family (stop-and-wait, selective repeat, BSR) sends 1,200-byte payloads at about 95% of the forward rate, keeps its feedback within the return channel (4,000 B/s on `long-haul.json`) and uses a retry timeout above the round trip. Sprint and RaptorQ are paced at the forward rate; on the lossy links they use single-frame datagrams (Sprint `payload_bytes` 1437, RaptorQ `symbol_bytes` 1416), where losing one of eight fragments would lose a whole datagram, and on the others eight-fragment ones (Sprint's default, RaptorQ `symbol_bytes` 11776 with `max_block_symbols` 704). These RaptorQ sizes include its streaming header. The TCP protocols run with their defaults. Copy a config and change its `network` to explore other conditions; retune the datagram protocols and arrival intervals when you do.
 
-`configs/sprint-vs-raptorq/` holds twelve further experiments that run only Sprint and RaptorQ while varying one link property at a time: loss, round trip, feedback path, pacing error, small files under loss, and packet rate. [docs/sprint-vs-raptorq.md](docs/sprint-vs-raptorq.md) lists them with their measured results and what each shows; [docs/sprint-vs-raptorq-guide.html](docs/sprint-vs-raptorq-guide.html) is a self-contained visual guide to both protocols and these results.
+`configs/sprint-vs-raptorq/` holds twelve further streaming experiments that run only Sprint and RaptorQ while varying one link property at a time: loss, round trip, feedback path, pacing error, small files under loss, and packet rate. [docs/sprint-vs-raptorq.md](docs/sprint-vs-raptorq.md) compares fresh dynamically arriving-file measurements, including Sprint/RaptorQ-only views of all six standard scenarios; [docs/sprint-vs-raptorq-guide.html](docs/sprint-vs-raptorq-guide.html) is the self-contained visual guide to those streaming results.
+
+All eighteen configs scale arrival gaps by the previous file's size. For forward rate `R`, their reference transfer estimate is `T = mean_file_bytes / (0.95 × R)`, allowing roughly 5% framing overhead. Both small-file configs instead use `0.80 × R`, reserving more capacity for partial datagrams and per-record control traffic; the same allowance applies with and without loss. They set `interval_s = 0.9 × T`, `stddev_s = 0.5 × T`, `size_scaled: true`, and arrival `seed: 4`, independently of the unchanged content seed. The nominal mean is 10% earlier than transmission; about 42% of normal samples exceed the reference transfer time, giving occasional idle opportunities alongside overlapping arrivals. Clamping negative gaps to zero makes the expected gap about `0.907 × T`. The checked seeded schedules contain both overlap and idle opportunities against this reference estimate.
+
+This is a common producer schedule, not feedback from any candidate. Loss, latency, connection overhead and codec cost can keep slower candidates backlogged; idle time is not guaranteed for every protocol. Loss and RTT sweeps with the same forward rate retain the same arrivals rather than hiding their penalty by slowing the producer. Empty files add no gap. `streaming.json` repeats its three-file set four times; `bulk-fast.json` now offers eight 32 MiB files so it exercises arrivals rather than one upfront file.
 
 ## Experiment documents
 
@@ -81,6 +85,7 @@ An optional top-level `"protocols": ["../my_protocols/proto.py", "my_package.pro
 - Workload paths are relative POSIX paths. Absolute paths, `.`/`..`, backslashes, control characters, duplicates and file/directory overlaps are rejected.
 - File bytes are generated deterministically from the experiment seed, path and block index, so every candidate receives identical content.
 - Optional `workload.passes` (default 1) offers the file set that many times in one protocol session, pass N under `pass-N/` (zero-padded, e.g. `pass-07/small/empty`) with its own content. Setup and teardown are paid once, so longer runs measure steady-state behavior, including repeated small files, instead of connection setup.
+- Optional `workload.arrivals` releases files in declared order across all passes; omit it to offer the complete workload immediately. The first file arrives at time zero. `interval_s` is a positive inter-arrival interval; `stddev_s` defaults to zero (fixed intervals). A positive standard deviation samples seeded normal gaps, clamping negative samples to zero. `size_scaled: true` multiplies both by the previous file's size divided by the mean workload file size, including across passes; at least one file must be nonempty. Optional arrival `seed` defaults to the experiment seed but can vary timing without changing file content. Every candidate and repetition uses the same schedule, independent of transfer completion.
 - `rate_Bps` is bytes per second, `latency_ms` one-way delay, `loss_percent` packet loss and `queue_packets` the queue capacity of that direction. Omitted fields default to 1,000,000 B/s, 20 ms, 0% loss and 1,000 packets.
 - `timeout_s` (default 60) bounds one candidate transfer. Every repetition runs each candidate once, in an order shuffled from the seed.
 
@@ -91,6 +96,29 @@ check-jsonschema --schemafile schemas/experiment.schema.json configs/*.json
 ```
 
 `schemas/protocols/` is generated from the default protocol set by `ftlbench schema --module protocols`; runtime validation uses the same declarations and is authoritative for protocols from other modules.
+
+
+### Streaming arrivals
+
+```json
+"workload": {
+  "files": [
+    {"path": "photo.jpg", "size_bytes": 262144},
+    {"path": "note.txt", "size_bytes": 1024},
+    {"path": "empty", "size_bytes": 0}
+  ],
+  "passes": 4,
+  "arrivals": {"interval_s": 0.083105684, "stddev_s": 0.046169825, "size_scaled": true, "seed": 4}
+}
+```
+
+This offers twelve files over one trial, not four receiver-confirmed batches. The arrival clock keeps running while earlier files transfer, so slow senders build a backlog; an empty queue is idle, not finished. The trial ends only after the final scheduled arrival and delivery of every file. `timeout_s` includes production gaps and must exceed the final arrival with room to drain the queue.
+
+HTTP and FTP retain their connections; the reliable UDP family, Sprint and RaptorQ admit arrivals into one ongoing session. Sprint and RaptorQ use appendable stream metadata and require updated receivers. rsync and SCP cannot append inputs to an already-running native command: they run the currently ready backlog in successive commands over one authenticated SSH ControlMaster connection, without reconnecting for each arrival. Those command boundaries remain part of their measured cost.
+
+Source bytes are generated before trials for reproducibility; adapters receive only released queue entries, not a filesystem watcher. `workload.json` records each file's scheduled `arrival_s`, and `timeline.json` records its `offered_s` and publication time. The report's per-file delivery chart and `completion_*` metrics measure **arrival to publication**, including queueing but excluding time before the file exists in the workload. `elapsed_s` and `goodput_Bps` still include production gaps; goodput can therefore be producer-limited rather than link-limited.
+
+Publication timing uses the delivered file's filesystem change timestamp. Very short gaps can be below that clock's effective precision: the LAN smoke observed arrival-to-publication offsets as low as −0.235 ms for tiny files. Do not interpret sub-millisecond delivery differences as precise latency measurements.
 
 ## Protocols
 
@@ -126,7 +154,7 @@ Every row carries the candidate, protocol, a SHA-256 of its settings, trial, sta
 - `forward_wire_bytes`/`forward_frames` and `reverse_wire_bytes`/`reverse_frames`: what each side transmitted, before emulated loss, retransmissions included.
 - `*_lost_frames`/`*_lost_bytes`: frames one end sent that the other never received, cross-checked against netem's drop counters (`*_netem_drops`). `other_frames` counts captured frames that are not trial traffic and should be zero: IPv6 is disabled and ARP replaced by static neighbours in every namespace.
 - `setup_s` (first flow frame until 5% of forward bytes arrived), `bulk_s` (5% to 95%), `tail_s` (95% to the last flow frame) and `max_idle_gap_s`.
-- `forward_duplicate_bytes` and per-file time to delivery (`completion_mean_s`, `_p50_s`, `_p95_s`, `_p99_s`), from the protocol's goodput decoder: TCP payload deduplicated by sequence number (FTP counts only its data connections), BSR and Sprint file bytes without their framing, RaptorQ decoding progress (a block's n-th distinct symbol counts as its n-th symbol of file bytes until the block has K).
+- `forward_duplicate_bytes` and per-file time to delivery (`completion_mean_s`, `_p50_s`, `_p95_s`, `_p99_s`), from scheduled availability to publication (adapter start for upfront workloads). Protocol goodput decoders measure TCP payload deduplicated by sequence number (FTP counts only its data connections), BSR and Sprint file bytes without their framing, and RaptorQ decoding progress (a block's n-th distinct symbol counts as its n-th symbol of file bytes until the block has K).
 
 Protocols add declared telemetry as `proto.*` fields (for example `proto.repair_payload_bytes`). Metric names, units and meanings are defined once in `ftlbench/metrics.py`.
 
