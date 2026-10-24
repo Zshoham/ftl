@@ -22,6 +22,7 @@
     {"name": "rsync", "protocol": "rsync", "settings": {}},
     {"name": "scp", "protocol": "scp", "settings": {}},
     {"name": "ftp", "protocol": "ftp", "settings": {}},
+    {"name": "kermit", "protocol": "kermit", "settings": {}},
     {"name": "stop-and-wait", "protocol": "stop-and-wait", "settings": {"send_rate_Bps": 2400000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
     {"name": "selective-repeat", "protocol": "selective-repeat", "settings": {"send_rate_Bps": 2400000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},
     {"name": "bsr", "protocol": "bsr", "settings": {"send_rate_Bps": 2400000, "feedback_rate_Bps": 40000, "payload_bytes": 1200, "retry_timeout_s": 0.5, "ack_interval_s": 0.05}},

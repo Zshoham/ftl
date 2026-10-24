@@ -5,6 +5,7 @@
   packages = [
     pkgs.openssh # ssh, scp (-O legacy wire protocol), ssh-keygen
     pkgs.rsync # rsync over --rsh ssh
+    pkgs.kermit # native C-Kermit sender and receiver
     pkgs.tcpdump
     pkgs.iproute2 # ip, tc
     pkgs.util-linux # unshare

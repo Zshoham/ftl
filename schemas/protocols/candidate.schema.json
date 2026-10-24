@@ -20,6 +20,7 @@
         "rsync",
         "scp",
         "ftp",
+        "kermit",
         "stop-and-wait",
         "selective-repeat",
         "bsr",
@@ -85,6 +86,22 @@
         "properties": {
           "protocol": {
             "const": "ftp"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "settings": {
+            "$ref": "settings-none.schema.json"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "protocol": {
+            "const": "kermit"
           }
         }
       },

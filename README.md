@@ -4,13 +4,14 @@
 
 An experiment document names a set of generated files, a set of candidate protocol configurations and the link between sender and receiver (rate, one-way latency, loss and queue size in each direction). Files can be offered up front or released gradually on a seeded arrival schedule. `ftlbench run` transfers the files with every candidate's real implementation, repeatedly, each trial in fresh Linux network namespaces with `tc netem` shaping the link, captures both ends of the link, verifies every received file by SHA-256, and writes the raw results, statistics and a self-contained HTML report.
 
-Protocols are plugins. The default set in `protocols/` (HTTP, rsync, SCP, FTP, three UDP reliability strategies, Sprint and RaptorQ) is installed alongside ftlbench and registers the same way any other protocol package does; your own protocols can live anywhere (see [Protocols](#protocols)).
+Protocols are plugins. The default set in `protocols/` (HTTP, rsync, SCP, FTP, Kermit, three UDP reliability strategies, Sprint and RaptorQ) is installed alongside ftlbench and registers the same way any other protocol package does; your own protocols can live anywhere (see [Protocols](#protocols)).
 
 ## Requirements
 
 - Linux with unprivileged user and network namespaces, and `unshare`, `ip`, `tc`, `tcpdump`, `ethtool` and `sh` on `PATH`.
 - Python 3.11 or newer.
 - rsync and SCP candidates additionally need `ssh`, `scp`, `rsync` and `ssh-keygen`; FTP, rsync and SCP receivers and both RaptorQ endpoints need the `lab` extra (`paramiko`, `pyftpdlib`, `raptorq`).
+- Kermit candidates need the native C-Kermit `kermit` executable for both sender and receiver.
 
 ```bash
 python -m venv .venv
@@ -30,7 +31,7 @@ Each finished trial prints one progress line; the command ends with the path of 
 
 ## Scenarios
 
-`configs/` holds six streaming scenarios, each running all nine default protocols. Four share one mixed workload, 1,900,544 B in 14 files (a 1 MiB archive, four 200 KiB photos, eight 4 KiB notes and an empty file), so they compare the same offered workload across networks; `small-files.json` changes the workload instead.
+`configs/` holds six streaming scenarios, each running all ten default protocols. Four share one mixed workload, 1,900,544 B in 14 files (a 1 MiB archive, four 200 KiB photos, eight 4 KiB notes and an empty file), so they compare the same offered workload across networks; `small-files.json` changes the workload instead.
 
 | Config | Scenario | Forward / reverse link | Latency (one way) | Loss | Historical batch run time |
 |---|---|---|---|---|---|
@@ -40,7 +41,7 @@ Each finished trial prints one progress line; the command ends with the path of 
 | `long-haul.json` | long-delay satellite path with a very narrow return channel | 4,000,000 / 8,750 B/s | 300 ms | 1% | ~20 min |
 | `small-files.json` | per-file cost: 25 passes of six files from 0 to 64 KiB (2,726,400 B in 150 files) | 2,500,000 / 2,500,000 B/s | 25 ms | 0.01% | ~10 min |
 
-These run-time estimates were measured with the earlier upfront workloads, not the current arrival schedules. In that run every trial verified except one: on `long-haul.json` stop-and-wait needs a 600 ms round trip per 1,200-byte datagram and cannot deliver the workload within the 180 s timeout, so it is recorded as a timeout. Streaming does not remove that limitation.
+These run-time estimates were measured with the earlier upfront workloads and nine-protocol set, before Kermit was added; they are not measurements of Kermit or the current ten-protocol arrival schedules. In that run every trial verified except one: on `long-haul.json` stop-and-wait needs a 600 ms round trip per 1,200-byte datagram and cannot deliver the workload within the 180 s timeout, so it is recorded as a timeout. Streaming does not remove that limitation.
 
 The datagram protocols have no congestion control, so each scenario tunes them to its link. The reliable family (stop-and-wait, selective repeat, BSR) sends 1,200-byte payloads at about 95% of the forward rate, keeps its feedback within the return channel (4,000 B/s on `long-haul.json`) and uses a retry timeout above the round trip. Sprint and RaptorQ are paced at the forward rate; on the lossy links they use single-frame datagrams (Sprint `payload_bytes` 1437, RaptorQ `symbol_bytes` 1416), where losing one of eight fragments would lose a whole datagram, and on the others eight-fragment ones (Sprint's default, RaptorQ `symbol_bytes` 11776 with `max_block_symbols` 704). These RaptorQ sizes include its streaming header. The TCP protocols run with their defaults. Copy a config and change its `network` to explore other conditions; retune the datagram protocols and arrival intervals when you do.
 
@@ -114,7 +115,7 @@ check-jsonschema --schemafile schemas/experiment.schema.json configs/*.json
 
 This offers twelve files over one trial, not four receiver-confirmed batches. The arrival clock keeps running while earlier files transfer, so slow senders build a backlog; an empty queue is idle, not finished. The trial ends only after the final scheduled arrival and delivery of every file. `timeout_s` includes production gaps and must exceed the final arrival with room to drain the queue.
 
-HTTP and FTP retain their connections; the reliable UDP family, Sprint and RaptorQ admit arrivals into one ongoing session. Sprint and RaptorQ use appendable stream metadata and require updated receivers. rsync and SCP cannot append inputs to an already-running native command: they run the currently ready backlog in successive commands over one authenticated SSH ControlMaster connection, without reconnecting for each arrival. Those command boundaries remain part of their measured cost.
+HTTP and FTP retain their connections; the reliable UDP family, Sprint and RaptorQ admit arrivals into one ongoing session. Sprint and RaptorQ use appendable stream metadata and require updated receivers. rsync and SCP cannot append inputs to an already-running native command: they run the currently ready backlog in successive commands over one authenticated SSH ControlMaster connection, without reconnecting for each arrival. Kermit likewise sends the currently ready backlog as one native multi-file transaction (`ADD SEND-LIST`, then `SEND`) per sender process, keeping one UDP carrier endpoint across arrival gaps and a persistent native receiver server. Those native process and transfer-command boundaries remain part of the measured cost.
 
 Source bytes are generated before trials for reproducibility; adapters receive only released queue entries, not a filesystem watcher. `workload.json` records each file's scheduled `arrival_s`, and `timeline.json` records its `offered_s` and publication time. The report's per-file delivery chart and `completion_*` metrics measure **arrival to publication**, including queueing but excluding time before the file exists in the workload. `elapsed_s` and `goodput_Bps` still include production gaps; goodput can therefore be producer-limited rather than link-limited.
 
@@ -130,9 +131,18 @@ ftlbench discovers protocol modules (any module exporting `PROTOCOLS`) from inst
 | `rsync` | the real `rsync` client over `ssh` against a Paramiko server running `rsync --server` |
 | `scp` | the real `scp -O` (legacy protocol) client against the same server running `scp -t` |
 | `ftp` | Python `ftplib` against `pyftpdlib`, passive mode, one data connection per file |
+| `kermit` | native C-Kermit sender and receiver exchanging unchanged Kermit packets over an intentionally unreliable UDP carrier, binary transfers, literal relative names and FAST (`-Q`) window/CRC tuning; no candidate settings |
 | `stop-and-wait`, `selective-repeat`, `bsr` | authenticated UDP transfer with durable publication; one reliability strategy each (BSR: batched selective repeat with range ACKs); settings `reliable-options` |
 | `sprint` | one paced, authenticated UDP stream of the whole file set, repaired from sparse receiver loss reports; settings `sprint-options` |
 | `raptorq` | the same paced stream fountain-coded with RaptorQ (RFC 6330): repair symbols sized from the measured loss and round trip, topped up from per-block need reports; settings `raptorq-options` |
+
+The [official C-Kermit tutorial](https://www.kermitproject.org/ckututor.html#options) documents the binary (`-i`), literal-name (`-P`) and FAST (`-Q`) options; the [official packet reference](https://www.kermitproject.org/kpackets.html) describes Kermit framing, negotiation and block checks. C-Kermit attaches to a local descriptor (`-F`, backed by an AF_UNIX socketpair); the lab carrier, not C-Kermit itself, provides UDP transport. Each UDP datagram contains exactly one unchanged native Kermit packet, from SOH through CR, with no carrier headers. The carrier adds no reliability, acknowledgments, retries or reordering: C-Kermit owns windowing, ACK/NAK, checksums and retransmissions, so lab loss reaches the native protocol rather than a reliable transport underneath it. This is not a claim of standard or native C-Kermit UDP support, nor a Python reimplementation of Kermit.
+
+Both endpoints explicitly use `set reliable off`, `set streaming off`, `set transfer locking-shift off` and `set prefixing minimal`: the carrier is 8-bit transparent and CRC-16 guards every packet, so only the control characters C-Kermit itself requires are prefixed (`set prefixing none` corrupts files after retransmission and is not used). `set protocol kermit {} {} {}` stops the local-mode sender from typing an auto-upload command at the already-running server and sleeping 400 ms before every transaction. FAST tuning retains a 30-packet window and type-3 CRC block checks, while send and receive packet lengths are capped at a negotiated 1,400 bytes. A long frame adds at most eight bytes to that length, keeping each UDP datagram within the lab's 1,500-byte MTU without IP fragmentation.
+
+Send and advertised receive timeouts are one second, C-Kermit's minimum, and the sender timeout is fixed: every scenario's round trip is below one second, and the default dynamic timeout backs off to two or three seconds after losses even on a short path. Packet loss is repaired by C-Kermit, not by the UDP carrier. Kermit ACKs are selective rather than cumulative, so a lost ACK for the oldest packet in the window still stalls the sender for one timeout; that is native protocol behavior.
+
+Kermit's capture-derived goodput counts decoded `D`-packet file payload, excluding control packets, framing and byte quoting, and deduplicating retransmissions rather than counting TCP payload. Its isolated lab receiver is plaintext, confines files to the delivery root, permits uploads and directory creation/navigation, and writes files in place rather than atomically publishing them.
 
 `ftlbench protocols` lists every discovered protocol, the module that defines it, its settings and its lab receiver (`--load PATH` adds an unpackaged module, `--json` adds ports, required tools and Python modules). Sprint and RaptorQ pace at a fixed `rate_Bps` without congestion control, so the rate must match the bottleneck; Sprint's default datagrams span eight IPv4 fragments, which suits low-loss links only. [docs/sprint.md](docs/sprint.md) and [docs/raptorq.md](docs/raptorq.md) describe the protocols and how to tune them.
 
@@ -154,7 +164,7 @@ Every row carries the candidate, protocol, a SHA-256 of its settings, trial, sta
 - `forward_wire_bytes`/`forward_frames` and `reverse_wire_bytes`/`reverse_frames`: what each side transmitted, before emulated loss, retransmissions included.
 - `*_lost_frames`/`*_lost_bytes`: frames one end sent that the other never received, cross-checked against netem's drop counters (`*_netem_drops`). `other_frames` counts captured frames that are not trial traffic and should be zero: IPv6 is disabled and ARP replaced by static neighbours in every namespace.
 - `setup_s` (first flow frame until 5% of forward bytes arrived), `bulk_s` (5% to 95%), `tail_s` (95% to the last flow frame) and `max_idle_gap_s`.
-- `forward_duplicate_bytes` and per-file time to delivery (`completion_mean_s`, `_p50_s`, `_p95_s`, `_p99_s`), from scheduled availability to publication (adapter start for upfront workloads). Protocol goodput decoders measure TCP payload deduplicated by sequence number (FTP counts only its data connections), BSR and Sprint file bytes without their framing, and RaptorQ decoding progress (a block's n-th distinct symbol counts as its n-th symbol of file bytes until the block has K).
+- `forward_duplicate_bytes` and per-file time to delivery (`completion_mean_s`, `_p50_s`, `_p95_s`, `_p99_s`), from scheduled availability to publication (adapter start for upfront workloads). Protocol goodput decoders measure TCP payload deduplicated by sequence number (FTP counts only its data connections), Kermit decoded `D`-packet file bytes with repeats deduplicated and control/framing/quoting excluded, BSR and Sprint file bytes without their framing, and RaptorQ decoding progress (a block's n-th distinct symbol counts as its n-th symbol of file bytes until the block has K).
 
 Protocols add declared telemetry as `proto.*` fields (for example `proto.repair_payload_bytes`). Metric names, units and meanings are defined once in `ftlbench/metrics.py`.
 
