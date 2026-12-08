@@ -2,7 +2,7 @@
 
 Sprint is a file-transfer protocol for dedicated links whose forward capacity is known and whose reverse path is narrow. It moves a whole file set as one paced UDP stream and uses the reverse path only for sparse loss reports and one completion message.
 
-Source: `protocols/sprint/` (`transfer.py` sender, receiver and CLI; `wire.py` formats and capture decoder; `benchmark.py` adapter and settings; `lab.py` managed-lab integration).
+Source: `protocols/sprint/` (`repair.py` the repair adapter: options, settings, packet sender and ordered reassembly; `wire.py` formats and capture decoder), on the shared paced-stream transport in `protocols/stream/` (`transport.py` sender, receiver, sessions, publication and CLI; `integration.py` upload adapter and managed-lab integration).
 
 ## Design
 
@@ -38,8 +38,8 @@ The receiver's `--max-buffer-bytes` (default 256 MiB) caps out-of-order data hel
 ## Example
 
 ```bash
-python -m protocols.sprint.transfer keygen --output sprint.key
-python -m protocols.sprint.transfer receive --bind 0.0.0.0:9100 --output received --key-file sprint.key
-python -m protocols.sprint.transfer send --to 192.0.2.1:9100 --key-file sprint.key \
+python -m protocols.sprint keygen --output sprint.key
+python -m protocols.sprint receive --bind 0.0.0.0:9100 --output received --key-file sprint.key
+python -m protocols.sprint send --to 192.0.2.1:9100 --key-file sprint.key \
     --rate-Bps 1000000 outbox
 ```

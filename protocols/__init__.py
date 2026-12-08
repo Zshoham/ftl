@@ -7,26 +7,22 @@ third-party protocol package would.
 ``standard`` holds the HTTP, FTP, Kermit, rsync and SCP adapters; stop-and-wait,
 selective repeat and BSR share authenticated datagram framing and storage
 (``bsr``) while varying reliability strategy (``reliable``); ``sprint`` is a
-paced UDP stream and ``raptorq`` the same stream fountain-coded with RaptorQ.
+paced UDP stream and ``raptorq`` the same stream fountain-coded with RaptorQ, both
+repair adapters of the shared transport in ``stream``.
 """
 from functools import partial
 
 from ftlbench.api import Protocol
 from protocols.bsr.benchmark import OPTION_SETTINGS, TELEMETRY, upload_bsr
 from protocols.bsr.lab import RELIABLE_LAB
-from protocols.raptorq.benchmark import OPTION_SETTINGS as RAPTORQ_OPTIONS
-from protocols.raptorq.benchmark import TELEMETRY as RAPTORQ_TELEMETRY
-from protocols.raptorq.benchmark import upload_raptorq
-from protocols.raptorq.lab import RAPTORQ_LAB
+from protocols.raptorq.repair import RAPTORQ
 from protocols.reliable import MODES
-from protocols.sprint.benchmark import OPTION_SETTINGS as SPRINT_OPTIONS
-from protocols.sprint.benchmark import TELEMETRY as SPRINT_TELEMETRY
-from protocols.sprint.benchmark import upload_sprint
-from protocols.sprint.lab import SPRINT_LAB
+from protocols.sprint.repair import SPRINT
 from protocols.standard.kermit import KermitLab, upload_kermit
 from protocols.standard.lab import FtpLab, HttpLab, SshLab
 from protocols.standard.net import upload_ftp, upload_http
 from protocols.standard.ssh import upload_rsync, upload_scp
+from protocols.stream.integration import stream_protocol
 
 _SSH_LAB = SshLab()
 
@@ -41,8 +37,6 @@ PROTOCOLS = (
                  metrics=TELEMETRY, streaming=True)
         for mode in MODES
     ),
-    Protocol("sprint", upload_sprint, SPRINT_LAB, settings=SPRINT_OPTIONS, metrics=SPRINT_TELEMETRY,
-             streaming=True),
-    Protocol("raptorq", upload_raptorq, RAPTORQ_LAB, settings=RAPTORQ_OPTIONS, metrics=RAPTORQ_TELEMETRY,
-             streaming=True),
+    stream_protocol(SPRINT),
+    stream_protocol(RAPTORQ),
 )

@@ -22,6 +22,8 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--outage', action='append', default=[])
     parser.add_argument('--drop-kind-once', type=int, action='append', default=[])
+    parser.add_argument('--drop-forward', type=int, action='append', default=[],
+                        help='drop the n-th (0-based) client-to-target datagram')
     parser.add_argument('--forward-rate', type=float, default=4000000)
     parser.add_argument('--reverse-rate', type=float, default=40000)
     args = parser.parse_args()
@@ -39,6 +41,7 @@ def main():
     rng = [random.Random(args.seed * 2), random.Random(args.seed * 2 + 1)]
     outages = [tuple(map(float, value.split(':'))) for value in args.outage]
     drop_kinds = set(args.drop_kind_once)
+    drop_forward = set(args.drop_forward)
     counts = {'forward': 0, 'reverse': 0, 'dropped': 0}
     print(f'Proxy on {sock.getsockname()[0]}:{sock.getsockname()[1]}', flush=True)
     try:
@@ -67,6 +70,7 @@ def main():
                 elif client is None:
                     continue
                 index = int(reverse)
+                number = counts['reverse' if reverse else 'forward']
                 counts['reverse' if reverse else 'forward'] += 1
                 start = max(now, busy[index])
                 rate = args.reverse_rate if reverse else args.forward_rate
@@ -76,7 +80,8 @@ def main():
                 once = kind in drop_kinds
                 if once:
                     drop_kinds.remove(kind)
-                lost = once or rng[index].random() < args.loss or any(start - origin < b and end - origin > a for a, b in outages)
+                lost = (once or (not reverse and number in drop_forward) or rng[index].random() < args.loss
+                        or any(start - origin < b and end - origin > a for a, b in outages))
                 if lost or len(queue) >= 100000:
                     counts['dropped'] += 1
                     continue

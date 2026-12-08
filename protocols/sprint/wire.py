@@ -1,15 +1,10 @@
 """Sprint version 1 datagrams and the file stream they carry.
 
-Every datagram is ``envelope | body | tag``: the envelope is the magic ``S1``,
-a kind byte and the 64-bit session; the tag is the first 16 bytes of
-HMAC-SHA256 over everything before it under the pre-shared key. Datagrams are
-authenticated, NOT encrypted.
-
-A session sends one logical byte stream cut into numbered packets. The stream
-is every file in order, each as a record ``size:u64 | path_length:u16 | path |
-contents``. Forward datagrams carry a transmission number ``tx`` that grows with
-every send, including repairs, so the receiver's largest seen ``tx`` tells the
-sender exactly which older transmissions were lost on an order-preserving path.
+Datagrams use the paced-stream framing of :mod:`protocols.stream.wire` under the
+magic ``S1``, and carry its record stream cut into numbered packets. Forward
+datagrams carry a transmission number ``tx`` that grows with every send,
+including repairs, so the receiver's largest seen ``tx`` tells the sender
+exactly which older transmissions were lost on an order-preserving path.
 
 SETUP's packet count is final unless FLAG_OPEN is set. An open stream may
 append packets (including short packets) and publishes completed records
@@ -20,69 +15,39 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass, field
-import hmac
 import struct
-from typing import Any, Iterator
+
+from protocols.stream.wire import (
+    DATA,
+    DONE,
+    DONE_BODY,
+    ENVELOPE,
+    ERROR,
+    FLAG_FSYNC,
+    IP_UDP_BYTES,
+    MAX_DATAGRAM,
+    RECORD_HEADER,
+    REPORT,
+    SETUP,
+    TAG_BYTES,
+    Framing,
+    RecordParser,
+    WireError,
+    link_bytes,
+    load_key,
+    record_header,
+)
 
 MAGIC = b"S1"
-SETUP, DATA, REPORT, DONE, ERROR = range(1, 6)
-ENVELOPE = struct.Struct("!2sBQ")
-TAG_BYTES = 16
-IP_UDP_BYTES = 28
-_FRAGMENT_BYTES = 1480        # IPv4 payload per fragment on a 1500-byte MTU
-_FRAME_HEADERS = 20 + 14      # IPv4 and Ethernet headers of every fragment
 SETUP_BODY = struct.Struct("!IIHB")     # tx, packet count, ack interval ms, flags
 DATA_HEADER = struct.Struct("!II")      # tx, sequence
 REPORT_HEADER = struct.Struct("!IIH")   # largest tx seen, cumulative sequence, range count
 RANGE = struct.Struct("!II")            # missing [first, end)
-DONE_BODY = struct.Struct("!I")         # packet count
-RECORD_HEADER = struct.Struct("!QH")    # file size, path length
-FLAG_FSYNC = 1
 FLAG_OPEN = 2
-# Largest body that keeps a datagram within one IPv4 UDP payload.
-MAX_DATAGRAM = 65507
 MAX_PAYLOAD = MAX_DATAGRAM - ENVELOPE.size - DATA_HEADER.size - TAG_BYTES
 MAX_REPORT_RANGES = 64
-MAX_PATH_BYTES = 4096
 
-
-class WireError(ValueError):
-    """Unusable or unauthenticated datagram."""
-
-
-def load_key(path) -> bytes:
-    try:
-        text = open(path, encoding="ascii").read().strip()
-        key = bytes.fromhex(text)
-    except (OSError, ValueError, UnicodeError) as exc:
-        raise WireError("key file must contain exactly 64 hexadecimal digits") from exc
-    if len(key) != 32:
-        raise WireError("key file must contain exactly 64 hexadecimal digits")
-    return key
-
-
-def seal(key: bytes, kind: int, session: int, body: bytes) -> bytes:
-    unsigned = ENVELOPE.pack(MAGIC, kind, session) + body
-    return unsigned + hmac.digest(key, unsigned, "sha256")[:TAG_BYTES]
-
-
-def open_datagram(key: bytes, datagram: bytes) -> tuple[int, int, memoryview]:
-    """Return ``(kind, session, body)`` of an authentic datagram."""
-    if len(datagram) < ENVELOPE.size + TAG_BYTES:
-        raise WireError("short datagram")
-    view = memoryview(datagram)
-    if not hmac.compare_digest(view[-TAG_BYTES:], hmac.digest(key, view[:-TAG_BYTES], "sha256")[:TAG_BYTES]):
-        raise WireError("authentication failed")
-    magic, kind, session = ENVELOPE.unpack_from(datagram)
-    if magic != MAGIC or not SETUP <= kind <= ERROR:
-        raise WireError("unsupported envelope")
-    return kind, session, view[ENVELOPE.size:-TAG_BYTES]
-
-
-def link_bytes(datagram_bytes: int) -> int:
-    """Ethernet frame bytes a UDP datagram occupies on a 1500-byte-MTU IPv4 link, fragments included."""
-    ip_payload = datagram_bytes + 8
-    return ip_payload + -(-ip_payload // _FRAGMENT_BYTES) * _FRAME_HEADERS
+FRAMING = Framing(MAGIC)
 
 
 def encode_report(largest_tx: int, cumulative: int, ranges) -> bytes:
@@ -102,71 +67,6 @@ def decode_report(body) -> tuple[int, int, list[tuple[int, int]]]:
             raise WireError("report ranges must be ascending and disjoint")
         previous = end
     return largest_tx, cumulative, ranges
-
-
-def record_header(relative: str, size: int) -> bytes:
-    path = relative.encode("utf-8")
-    if not path or len(path) > MAX_PATH_BYTES:
-        raise WireError("invalid path length")
-    return RECORD_HEADER.pack(size, len(path)) + path
-
-
-class RecordParser:
-    """Incremental parser of the in-order record stream.
-
-    ``feed`` yields ``("open", path, size)``, ``("data", bytes)`` and
-    ``("close",)`` events; ``offset`` is the stream position consumed so far,
-    so during an ``open`` event it is where the record's contents start.
-    ``idle`` is true between records.
-    """
-
-    def __init__(self):
-        self.header = bytearray()
-        self.remaining = None
-        self.offset = 0
-
-    @property
-    def idle(self) -> bool:
-        return self.remaining is None and not self.header
-
-    def feed(self, chunk) -> Iterator[tuple[Any, ...]]:
-        view = memoryview(chunk)
-        while view:
-            if self.remaining is None:
-                need = RECORD_HEADER.size
-                if len(self.header) >= RECORD_HEADER.size:
-                    need += RECORD_HEADER.unpack_from(self.header)[1]
-                take = min(need - len(self.header), len(view))
-                self.header += view[:take]
-                view = view[take:]
-                self.offset += take
-                if len(self.header) < need:
-                    continue
-                if need == RECORD_HEADER.size:
-                    length = RECORD_HEADER.unpack_from(self.header)[1]
-                    if not 0 < length <= MAX_PATH_BYTES:
-                        raise WireError("invalid record path length")
-                    continue
-                size = RECORD_HEADER.unpack_from(self.header)[0]
-                try:
-                    path = bytes(self.header[RECORD_HEADER.size:]).decode("utf-8")
-                except UnicodeError as exc:
-                    raise WireError("record path is not UTF-8") from exc
-                self.header.clear()
-                self.remaining = size
-                yield ("open", path, size)
-                if size == 0:
-                    self.remaining = None
-                    yield ("close",)
-                continue
-            take = min(self.remaining, len(view))
-            self.offset += take
-            self.remaining -= take
-            yield ("data", view[:take])
-            view = view[take:]
-            if self.remaining == 0:
-                self.remaining = None
-                yield ("close",)
 
 
 @dataclass(slots=True)
@@ -231,8 +131,8 @@ class CapturedFiles:
 
 
 __all__ = [
-    "CapturedFiles", "DATA", "DATA_HEADER", "DONE", "DONE_BODY", "ENVELOPE", "ERROR", "FLAG_FSYNC", "FLAG_OPEN",
+    "CapturedFiles", "DATA", "DATA_HEADER", "DONE", "DONE_BODY", "ENVELOPE", "ERROR", "FLAG_FSYNC", "FLAG_OPEN", "FRAMING",
     "IP_UDP_BYTES", "MAX_PAYLOAD", "MAX_REPORT_RANGES", "RECORD_HEADER", "REPORT",
     "RecordParser", "SETUP", "SETUP_BODY", "TAG_BYTES", "WireError", "decode_report", "encode_report",
-    "link_bytes", "load_key", "open_datagram", "record_header", "seal",
+    "link_bytes", "load_key", "record_header",
 ]

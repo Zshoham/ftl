@@ -2,7 +2,7 @@
 
 RaptorQ is a fountain-coded file-transfer protocol for dedicated links whose forward capacity is known. It sends the same record stream as [Sprint](sprint.md), but protects it with RaptorQ (RFC 6330) forward error correction instead of retransmission: the receiver never asks for particular packets, only for "n more symbols of block b", and the sender answers with fresh repair symbols, enough of them sent ahead of time that most blocks never need to ask.
 
-Source: `protocols/raptorq/` (`transfer.py` sender, receiver and CLI; `encoder.py` the sender's encoder process; `wire.py` formats, block layout and capture decoder; `benchmark.py` adapter and settings; `lab.py` managed-lab integration). The codec is the [`raptorq`](https://pypi.org/project/raptorq/) package (Rust, RFC 6330), installed with the `lab` extra.
+Source: `protocols/raptorq/` (`repair.py` the repair adapter: options, settings, block sender with repair sizing and decoding reassembly; `encoder.py` the sender's encoder process; `wire.py` formats, block layout and capture decoder), on the shared paced-stream transport in `protocols/stream/` (`transport.py` sender, receiver, sessions, publication and CLI; `integration.py` upload adapter and managed-lab integration). The codec is the [`raptorq`](https://pypi.org/project/raptorq/) package (Rust, RFC 6330), installed with the `lab` extra.
 
 ## Design
 
@@ -44,9 +44,9 @@ The receiver's `--max-buffer-bytes` (default 256 MiB) caps the symbol bytes held
 ## Example
 
 ```bash
-python -m protocols.raptorq.transfer keygen --output raptorq.key
-python -m protocols.raptorq.transfer receive --bind 0.0.0.0:9200 --output received --key-file raptorq.key
-python -m protocols.raptorq.transfer send --to 192.0.2.1:9200 --key-file raptorq.key \
+python -m protocols.raptorq keygen --output raptorq.key
+python -m protocols.raptorq receive --bind 0.0.0.0:9200 --output received --key-file raptorq.key
+python -m protocols.raptorq send --to 192.0.2.1:9200 --key-file raptorq.key \
     --rate-Bps 1000000 outbox
 ```
 

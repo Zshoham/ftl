@@ -104,7 +104,7 @@ class SprintGoodputTests(unittest.TestCase):
 
         def datagram(tx, sequence):
             body = sprint_wire.DATA_HEADER.pack(tx, sequence) + stream[sequence * size:(sequence + 1) * size]
-            return udp(sprint_wire.seal(bytes(32), sprint_wire.DATA, 7, body))
+            return udp(sprint_wire.FRAMING.seal(bytes(32), sprint_wire.DATA, 7, body))
 
         count = -(-len(stream) // size)
         sent = [datagram(sequence + 1, sequence) for sequence in range(count)]

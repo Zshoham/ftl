@@ -1,39 +1,35 @@
-r"""Sprint: one paced UDP stream of every file, repaired by receiver loss reports.
+"""The paced-stream transport: one paced, authenticated UDP stream of every file, with pluggable repair.
 
-The sender packs all files into one record stream (see :mod:`.wire`), cuts it
-into ``payload_bytes`` packets and sends them at a fixed ``rate_Bps`` from the
-first datagram: there is no handshake, because the pre-shared key already
-authenticates the session. The receiver reassembles the stream in order,
-writes each file into a private staging directory and renames it into place
-once complete, then reports ``DONE``.
+A sender packs all files into one record stream (see :mod:`.wire`) and sends it
+at a fixed ``rate_Bps`` from the first datagram: there is no handshake, because
+the pre-shared key already authenticates the session. The receiver writes each
+file into a private staging directory and renames it into place once complete,
+then reports ``DONE``; ``DONE`` means every file is at its final path.
+Sessions carry their start time and the receiver ignores sessions older than
+two minutes, so recorded traffic cannot be replayed into later sessions. Fixed
+pacing is not congestion control: ``rate_Bps`` must match the bottleneck of a
+dedicated link.
 
-Feedback is sparse, for links with little reverse capacity: the receiver
-reports its cumulative sequence, the largest transmission number it has seen
-and the missing sequence ranges when it notices a new gap, when a tail probe
-arrives with data still missing, and every ``ack_interval_s`` while data flows.
-Every forward datagram carries a transmission number, so on an order-preserving
-path a missing sequence whose last transmission is older than the largest one
-received is lost; the sender repairs it immediately, ahead of new data, without
-round-trip timers. After the last packet the sender sends small ``SETUP`` probes
-so tail losses are detected too.
+The transport owns everything a stream protocol shares: the appendable
+``SourceStream``, arrival admission from a live ``FileQueue``, the token-bucket
+pacing loop, ``SETUP`` announcements and tail probes, feedback intake and
+deadlines (``Sender``); datagram dispatch, session lifecycle, staging and
+publication, completion and idle expiry (``Receiver``); and the ``send`` and
+``receive`` command line (``main``).
 
-Fixed pacing is not congestion control: set ``rate_Bps`` to the bottleneck
-rate of a dedicated link. Datagrams are authenticated, NOT encrypted. Sessions
-carry their start time and the receiver ignores sessions older than two
-minutes, so recorded traffic cannot be replayed into later sessions.
-
-Example (copy the key securely to both endpoints):
-    python -m protocols.sprint.transfer keygen --output sprint.key
-    python -m protocols.sprint.transfer receive --bind 0.0.0.0:9100 --output received \
-        --key-file sprint.key
-    python -m protocols.sprint.transfer send --to 192.0.2.1:9100 --key-file sprint.key \
-        --rate-Bps 1000000 outbox
+What varies is how a protocol cuts the stream into datagrams and repairs
+losses. That is the repair seam, with one adapter per side: ``SenderRepair``
+decides which datagram goes next and what receiver feedback means;
+``Reassembly`` turns arriving datagrams back into stream bytes and writes the
+feedback. A ``StreamProtocol`` declares both adapters with the facts that tell
+protocols apart, and everything else (``integration``) derives from it.
 """
 from __future__ import annotations
 
 import argparse
+from abc import ABC, abstractmethod
 from bisect import bisect_right
-from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 import json
 import math
@@ -44,10 +40,12 @@ import select
 import socket
 import sys
 import time
+from typing import Any
+
+from ftlbench.api import Decoder, FileQueue, Settings
 
 from . import wire
 
-STAGING_DIR_NAME = ".sprint-staging"
 SESSION_MAX_AGE_S = 120.0
 FINISHED_SESSION_TTL_S = 300.0
 SETUP_COPIES = 2
@@ -57,38 +55,44 @@ class TransferError(Exception):
     pass
 
 
-@dataclass(frozen=True, slots=True)
-class SprintOptions:
-    """Sender-chosen session behavior; the receiver learns the feedback settings from SETUP."""
+class StreamOptions:
+    """Sender-chosen behavior every stream protocol has; the receiver learns the feedback settings from SETUP.
 
-    # Paced link bytes per second: every IPv4 fragment is charged with its IP and
-    # Ethernet headers (1500-byte MTU), as a shaped Ethernet link counts them.
-    rate_Bps: float = 1_000_000.0
-    # Stream bytes per datagram. 1437 fills one 1500-byte frame; the default fills
-    # exactly eight IPv4 fragments (8 * 1480 - 8 - 35), which saves ~2.5% of
-    # per-frame overhead but loses a whole datagram with any one fragment.
-    # Use 1437 on lossy links or paths that drop fragments.
-    payload_bytes: int = 11797
-    window_bytes: int = 64 * 1024 * 1024  # stream bytes in flight beyond the receiver's cumulative point
-    ack_interval_s: float = 0.1           # receiver report period while data flows
-    fsync: bool = False                   # fsync each file and its directory before publishing it
+    A protocol's options are a frozen dataclass subclass that adds its own
+    fields (its datagram unit and window) to ``rate_Bps``, ``ack_interval_s``
+    and ``fsync`` and checks them in ``validate``; ``label`` names it in errors.
+    """
+
+    __slots__ = ()
+    label = "stream"
+    rate_Bps: float
+    ack_interval_s: float
+    fsync: bool
 
     @classmethod
-    def from_mapping(cls, mapping) -> "SprintOptions":
+    def from_mapping(cls, mapping):
         known = {item.name for item in fields(cls)}
         unknown = set(mapping) - known
         if unknown:
-            raise TransferError(f"unknown sprint options: {', '.join(sorted(unknown))}")
+            raise TransferError(f"unknown {cls.label} options: {', '.join(sorted(unknown))}")
         options = cls(**{key: mapping[key] for key in known if key in mapping})
         if not (math.isfinite(options.rate_Bps) and options.rate_Bps > 0):
             raise TransferError("rate_Bps must be finite and positive")
-        if not 1 <= options.payload_bytes <= wire.MAX_PAYLOAD:
-            raise TransferError(f"payload_bytes must be within 1..{wire.MAX_PAYLOAD}")
-        if not options.payload_bytes <= options.window_bytes <= 1 << 40:
-            raise TransferError("window_bytes must be within payload_bytes..2**40")
         if not 0.001 <= options.ack_interval_s <= 60:
             raise TransferError("ack_interval_s must be within 0.001..60")
+        options.validate()
         return options
+
+    def validate(self) -> None:
+        """Raise ``TransferError`` for protocol-specific fields that are out of range."""
+
+    @property
+    def ack_ms(self) -> int:
+        return max(1, min(65535, round(self.ack_interval_s * 1000)))
+
+    @property
+    def probe_interval(self) -> float:
+        return self.ack_interval_s / 4
 
 
 def parse_address(text, *, bind=False):
@@ -161,10 +165,179 @@ class SourceStream:
         self.descriptors.clear()
 
 
-class Sender:
-    def __init__(self, to, key, entries, options: SprintOptions, timeout):
-        from ftlbench.api import FileQueue
+def walk_sources(paths):
+    for raw in paths:
+        root = Path(os.path.abspath(raw))
+        if root.is_symlink():
+            raise TransferError(f"symlink source is not supported: {root}")
+        if root.is_file():
+            yield root.name, root
+        elif root.is_dir():
+            for directory, subdirectories, names in os.walk(root):
+                subdirectories.sort()
+                for name in sorted(names):
+                    path = Path(directory, name)
+                    if path.is_symlink() or not path.is_file():
+                        raise TransferError(f"only regular files are supported: {path}")
+                    yield path.relative_to(root).as_posix(), path
+        else:
+            raise TransferError(f"source does not exist or is not regular: {root}")
 
+
+# -- the repair seam ----------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Outbound:
+    """What the transport hands a sender repair adapter."""
+
+    stream: SourceStream
+    queue: FileQueue | None             # a live producer, or ``None`` for a fixed file set
+    deadline: float                     # monotonic time the transfer must end by
+    seal: Callable[[int, bytes], bytes]  # ``(kind, body)`` to an authenticated datagram of this session
+
+
+class SenderRepair(ABC):
+    """The sender half of a protocol: which datagram goes out next and what feedback means.
+
+    The transport paces, admits arrivals, repeats ``SETUP`` and checks
+    completion; the adapter numbers its own transmissions and keeps whatever
+    state its repair needs. ``unit_bytes`` is the stream bytes of one full
+    datagram (it sizes the pacing burst) and ``units`` the packets or blocks
+    announced so far, which ``DONE`` must echo.
+    """
+
+    unit_bytes: int
+    units: int
+
+    def __init__(self, options: StreamOptions, outbound: Outbound):
+        self.options = options
+        self.stream = outbound.stream
+        self.queue = outbound.queue
+        self.deadline = outbound.deadline
+        self.seal = outbound.seal
+
+    def start(self) -> None:
+        """Acquire resources that live for the transfer; ``close`` releases them."""
+
+    def close(self) -> None:
+        pass
+
+    def waitables(self) -> list:
+        """Extra selectable objects whose readiness should wake the pacing loop."""
+        return []
+
+    def service(self) -> None:
+        """Called every loop turn, before sending."""
+
+    @abstractmethod
+    def arrived(self, start: int, first: int) -> bool:
+        """The stream grew at byte ``start`` and record ``first``; true when SETUP must be announced again."""
+
+    @abstractmethod
+    def setup(self) -> bytes:
+        """A ``SETUP`` datagram describing the stream as it stands."""
+
+    @abstractmethod
+    def next_datagram(self, now: float) -> bytes | None:
+        """The next repair or new-data datagram, or ``None`` when only waiting remains."""
+
+    @abstractmethod
+    def pending(self) -> bool:
+        """Whether ``next_datagram`` has something to send right now."""
+
+    @abstractmethod
+    def report(self, body) -> None:
+        """Apply a receiver report; raise ``wire.WireError`` if undecodable, ``TransferError`` if absurd."""
+
+    @abstractmethod
+    def counters(self) -> dict[str, Any]:
+        """The protocol's own result fields."""
+
+
+class Reassembly(ABC):
+    """The receiver half of a protocol: stream bytes from datagrams, and the feedback about what is missing.
+
+    It feeds the session's ``consume`` with stream bytes in order, calls
+    ``configure`` when the first ``SETUP`` announces the feedback period and
+    durability, and sets ``report_due`` when it notices a gap.
+    """
+
+    def __init__(self, session: "Session"):
+        self.session = session
+
+    @abstractmethod
+    def setup(self, body, now: float) -> bool:
+        """Apply a ``SETUP``; false when it was stale and changed nothing."""
+
+    @abstractmethod
+    def data(self, body, now: float) -> None:
+        """Apply a ``DATA`` datagram."""
+
+    @property
+    @abstractmethod
+    def complete(self) -> bool:
+        """Every unit of a sealed stream has been consumed."""
+
+    @property
+    @abstractmethod
+    def units(self) -> int:
+        """Packets or blocks announced; ``DONE`` echoes it."""
+
+    @abstractmethod
+    def report(self) -> bytes:
+        """The body of a ``REPORT`` for the sender."""
+
+    @abstractmethod
+    def release(self) -> None:
+        """Drop buffered state."""
+
+
+@dataclass(frozen=True, slots=True)
+class StreamProtocol:
+    """A stream protocol: its two repair adapters and the facts that tell it from the others.
+
+    ``name`` is the registry name and also stems the key file, its lab setting
+    and the staging directory; ``module`` is what ``python -m`` runs for its
+    command line. ``decoder`` makes a fresh goodput decoder per trial.
+    """
+
+    name: str
+    title: str
+    summary: str
+    module: str
+    port: int
+    framing: wire.Framing
+    options: type[StreamOptions]
+    settings: Settings
+    sender: Callable[[Any, Outbound], SenderRepair]
+    reassembly: Callable[["Session"], Reassembly]
+    decoder: Callable[[], Decoder]
+    description: str = ""
+    caveats: tuple[str, ...] = ()
+    python_modules: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self):
+        if set(self.settings.fields) != {item.name for item in fields(self.options)}:
+            raise ValueError(f"{self.name}: settings and options declare different fields")
+
+    @property
+    def staging_dir_name(self) -> str:
+        return f".{self.name}-staging"
+
+    @property
+    def key_setting(self) -> str:
+        return f"{self.name}_key_file"
+
+
+# -- sender -------------------------------------------------------------------
+
+
+class Sender:
+    """One paced session: arrivals, pacing, ``SETUP`` announcements, feedback intake and deadline."""
+
+    def __init__(self, protocol: StreamProtocol, to, key, entries, options: StreamOptions, timeout):
+        self.protocol = protocol
         self.queue = entries if isinstance(entries, FileQueue) else None
         self.deadline = time.monotonic() + timeout
         if self.queue is not None:
@@ -172,93 +345,57 @@ class Sender:
         self.key = key
         self.options = options
         self.peer = parse_address(to)
-        self.session = (int(time.time()) << 32) | secrets.randbits(32)
-        self.stream = SourceStream(()) if self.queue is not None else SourceStream(entries)
-        self.files = len(self.stream.records)
-        self.count = -(-self.stream.length // options.payload_bytes)
-        # Queue packets seal their byte bounds at release, including short tails.
-        # Later arrivals append bytes, never extend a retransmittable packet.
-        self.spans = [] if self.queue is not None else None
-        self.window = max(1, options.window_bytes // options.payload_bytes)
-        self.setup_flags = wire.FLAG_FSYNC if options.fsync else 0
-        self.ack_ms = max(1, min(65535, round(options.ack_interval_s * 1000)))
-        self.probe_interval = options.ack_interval_s / 4
-        self.tx = 0
-        self.last_tx = [0] * self.count
-        self.next_sequence = 0
-        self.cumulative = 0
-        self.repairs = deque()
-        self.repair_set = set()
+        session = (int(time.time()) << 32) | secrets.randbits(32)
+        self.session = session
+        self.stream = SourceStream(() if self.queue is not None else entries)
+        framing = protocol.framing  # Bound here, not through ``self``: the adapter must not keep its sender alive.
+        self.repair = protocol.sender(options, Outbound(
+            self.stream, self.queue, self.deadline, lambda kind, body: framing.seal(key, kind, session, body)))
         self.setups_sent = 0
         self.next_probe = 0.0
         self.done = False
-        self.sent_bytes = self.received_bytes = 0
-        self.data_payload = self.repair_payload = self.local_drops = 0
+        self.sent_bytes = self.received_bytes = self.local_drops = 0
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
-        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
-        self.socket.connect(self.peer)
-        self.socket.setblocking(False)
+        try:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+            self.socket.connect(self.peer)
+            self.socket.setblocking(False)
+        except BaseException:
+            self.socket.close()
+            raise
+
+    @property
+    def files(self):
+        return len(self.stream.records)
 
     def _arrivals(self):
         if self.queue is None:
             return
         ready = self.queue.poll()
-        start = self.stream.length
+        if not ready:
+            return
+        start, first = self.stream.length, len(self.stream.records)
         self.stream.append((entry.relative, entry.path) for entry in ready)
-        for offset in range(start, self.stream.length, self.options.payload_bytes):
-            self.spans.append((offset, min(offset + self.options.payload_bytes, self.stream.length)))
-            self.last_tx.append(0)
-        self.count = len(self.spans)
-        self.files = len(self.stream.records)
-
-    def _setup(self):
-        self.tx += 1
-        flags = self.setup_flags
-        if self.queue is not None and not self.queue.closed:
-            flags |= wire.FLAG_OPEN
-        body = wire.SETUP_BODY.pack(self.tx, self.count, self.ack_ms, flags)
-        return wire.seal(self.key, wire.SETUP, self.session, body)
-
-    def _data(self, sequence):
-        self.tx += 1
-        self.last_tx[sequence] = self.tx
-        if self.spans is None:
-            start = sequence * self.options.payload_bytes
-            end = min(start + self.options.payload_bytes, self.stream.length)
-        else:
-            start, end = self.spans[sequence]
-        payload = self.stream.read(start, end)
-        return wire.seal(self.key, wire.DATA, self.session,
-                         wire.DATA_HEADER.pack(self.tx, sequence) + payload), len(payload)
+        if self.repair.arrived(start, first):
+            self.setups_sent = 0
 
     def _next(self, now):
         """The next datagram to transmit, or ``None`` when only waiting remains."""
         if self.setups_sent < SETUP_COPIES:
             self.setups_sent += 1
-            return self._setup()
-        while self.repairs:
-            sequence = self.repairs.popleft()
-            self.repair_set.discard(sequence)
-            if sequence >= self.cumulative:
-                datagram, size = self._data(sequence)
-                self.repair_payload += size
-                return datagram
-        if self.next_sequence < min(self.count, self.cumulative + self.window):
-            datagram, size = self._data(self.next_sequence)
-            self.next_sequence += 1
-            self.data_payload += size
-            return datagram
-        if now >= self.next_probe:
-            self.next_probe = now + self.probe_interval
-            return self._setup()
-        return None
+            return self.repair.setup()
+        datagram = self.repair.next_datagram(now)
+        if datagram is None and now >= self.next_probe:
+            self.next_probe = now + self.options.probe_interval
+            return self.repair.setup()
+        return datagram
 
     def _pending(self):
-        return (self.setups_sent < SETUP_COPIES or bool(self.repairs)
-                or self.next_sequence < min(self.count, self.cumulative + self.window))
+        return self.setups_sent < SETUP_COPIES or self.repair.pending()
 
     def _receive(self):
+        framing = self.protocol.framing
         while True:
             try:
                 datagram = self.socket.recv(65535)
@@ -268,49 +405,41 @@ class Sender:
                 continue  # ICMP from a receiver not yet listening; keep sending.
             self.received_bytes += _wire_bytes(datagram)
             try:
-                kind, session, body = wire.open_datagram(self.key, datagram)
+                kind, session, body = framing.open(self.key, datagram)
             except wire.WireError:
                 continue
             if session != self.session:
                 continue
             if kind == wire.REPORT:
                 try:
-                    largest_tx, cumulative, ranges = wire.decode_report(body)
+                    self.repair.report(body)
                 except wire.WireError:
                     continue
-                self._report(largest_tx, cumulative, ranges)
             elif kind == wire.DONE:
                 if ((self.queue is None or self.queue.closed)
                         and len(body) == wire.DONE_BODY.size
-                        and wire.DONE_BODY.unpack(body)[0] == self.count):
+                        and wire.DONE_BODY.unpack(body)[0] == self.repair.units):
                     self.done = True
                     return
             elif kind == wire.ERROR:
                 raise TransferError("receiver: " + bytes(body[:512]).decode("utf-8", "replace"))
 
-    def _report(self, largest_tx, cumulative, ranges):
-        if cumulative > self.count or largest_tx > self.tx or any(end > self.count for _, end in ranges):
-            raise TransferError("receiver reported sequences that were never sent")
-        self.cumulative = max(self.cumulative, cumulative)
-        last_tx = self.last_tx
-        for first, end in ranges:
-            for sequence in range(max(first, self.cumulative), min(end, self.next_sequence)):
-                if last_tx[sequence] < largest_tx and sequence not in self.repair_set:
-                    self.repair_set.add(sequence)
-                    self.repairs.append(sequence)
-
     def run(self):
+        """Deliver the files in one session and return the counters."""
+        repair = self.repair
         rate = self.options.rate_Bps
-        burst = max(2.0 * wire.link_bytes(self.options.payload_bytes + 64), rate * 0.01)
+        burst = max(2.0 * wire.link_bytes(repair.unit_bytes + 64), rate * 0.01)
         tokens, last = 0.0, time.monotonic()
         started = last
         try:
+            repair.start()
             while True:
                 now = time.monotonic()
                 if now >= self.deadline:
-                    raise TimeoutError("sprint transfer deadline exceeded")
+                    raise TimeoutError(f"{self.protocol.name} transfer deadline exceeded")
                 self._arrivals()
                 self._receive()
+                repair.service()
                 if self.done:
                     break
                 tokens = min(burst, tokens + (now - last) * rate)
@@ -332,51 +461,54 @@ class Sender:
                 if self.queue is not None and self.queue.next_arrival_s is not None:
                     wait = min(wait, max(0.0, self.queue.started + self.queue.next_arrival_s - now))
                 wait = min(wait, 0.05, max(0.0, self.deadline - now))
-                select.select([self.socket], [], [], wait)
-            elapsed = time.monotonic() - started
+                select.select([self.socket, *repair.waitables()], [], [], wait)
             return {
-                "status": "ok", "completed_files": self.files, "committed_bytes": sum(r[2] for r in self.stream.records),
-                "elapsed_s": elapsed, "packets": self.count,
+                "status": "ok", "completed_files": self.files,
+                "committed_bytes": sum(record[2] for record in self.stream.records),
+                "elapsed_s": time.monotonic() - started, **repair.counters(),
                 "forward_wire_bytes": self.sent_bytes, "reverse_wire_bytes": self.received_bytes,
-                "data_payload_bytes": self.data_payload, "repair_payload_bytes": self.repair_payload,
                 "local_queue_drops": self.local_drops,
             }
         finally:
             self.stream.close()
             self.socket.close()
+            repair.close()
 
 
-def send(to, key, entries, options: SprintOptions, timeout):
-    """Deliver ordered pairs or a live FileQueue in one session and return counters."""
-    return Sender(to, key, entries, options, timeout).run()
+def send(protocol: StreamProtocol, to, key, entries, options: StreamOptions, timeout):
+    """Deliver ordered ``(relative, path)`` pairs or a live FileQueue in one session and return counters."""
+    return Sender(protocol, to, key, entries, options, timeout).run()
 
 
-def _destination_parts(name):
+# -- receiver -----------------------------------------------------------------
+
+
+def destination_parts(name, staging_dir_name):
     parts = name.split("/")
     if ("\\" in name or "\x00" in name or any(part in ("", ".", "..") for part in parts)
-            or parts[0] == STAGING_DIR_NAME):
+            or parts[0] == staging_dir_name):
         raise TransferError(f"unsafe destination name: {name[:200]!r}")
     return parts
 
 
-class _Session:
+class Session:
+    """One sender's session at a receiver: staging, publication, feedback pacing and completion.
+
+    ``reassembly`` is the protocol's adapter; it feeds ``consume`` the stream in order.
+    """
+
     def __init__(self, receiver, peer, session, now):
         self.receiver = receiver
         self.peer = peer
         self.session = session
-        self.cumulative = 0
-        self.buffer = {}
-        self.buffered = 0             # bytes held in buffer
-        self.max_seen = -1
-        self.largest_tx = 0
-        self.count: int | None = None
-        self.open = False
-        self.setup_tx = -1
+        self.max_buffer_bytes = receiver.max_buffer_bytes
+        self.received = 0             # forward datagrams accepted
+        self.configured = False       # the first SETUP has announced the feedback period and durability
         self.ack_interval = 0.1
         self.fsync = False
         self.parser = wire.RecordParser()
         self.current: tuple[str, int, list[str]] | None = None  # (staging name, fd, destination)
-        self.unpublished = []         # completed files waiting for SETUP's publication flags
+        self.unpublished = []         # completed files waiting for SETUP's durability flag
         self.files = 0
         self.done = False
         self.error: bytes | None = None  # set once the session failed; its datagrams get ERROR again
@@ -386,69 +518,35 @@ class _Session:
         self.next_periodic = now
         self.last_activity = now
         self.last_done = -math.inf
+        self.reassembly = receiver.protocol.reassembly(self)
 
     # -- forward datagrams -------------------------------------------------
     def on_setup(self, body, now):
-        if len(body) != wire.SETUP_BODY.size:
-            raise TransferError("malformed SETUP")
-        tx, count, ack_ms, flags = wire.SETUP_BODY.unpack(body)
-        if tx <= self.setup_tx:
-            return  # Delayed probes cannot reopen or shrink the announced stream.
-        opened = bool(flags & wire.FLAG_OPEN)
-        if self.count is not None and (count < self.count or (not self.open and (opened or count != self.count))):
-            raise TransferError("SETUP changed the sealed packet count")
-        if (not opened and (count < self.cumulative or self.max_seen >= count)) or ack_ms == 0:
-            raise TransferError("inconsistent SETUP")
-        self.largest_tx = max(self.largest_tx, tx)
-        self.setup_tx = tx
-        first_setup = self.count is None
-        self.count = count
-        self.open = opened
-        if first_setup:
-            self.ack_interval = ack_ms / 1000
-            self.fsync = bool(flags & wire.FLAG_FSYNC)
-            for staged, fd, destination in self.unpublished:
-                self._publish(staged, fd, destination)
-            self.unpublished.clear()
+        if not self.reassembly.setup(body, now):
+            return  # A delayed probe cannot change what was announced.
         self._check_complete(now)
         if not self.done:
             self.report_due = True
 
     def on_data(self, body, now):
-        if len(body) <= wire.DATA_HEADER.size:
-            raise TransferError("empty DATA")
-        tx, sequence = wire.DATA_HEADER.unpack_from(body)
-        self.largest_tx = max(self.largest_tx, tx)
-        if self.count is not None and not self.open and sequence >= self.count:
-            raise TransferError("DATA beyond the announced stream")
-        if sequence < self.cumulative or sequence in self.buffer:
-            return
-        payload = body[wire.DATA_HEADER.size:]
-        if sequence != self.cumulative:
-            if self.buffered + len(payload) > self.receiver.max_buffer_bytes:
-                return  # Beyond the reassembly budget; reported missing and repaired later.
-            self.buffer[sequence] = bytes(payload)
-            self.buffered += len(payload)
-        if sequence > self.max_seen + 1:
-            self.report_due = True
-        self.max_seen = max(self.max_seen, sequence)
-        if sequence != self.cumulative:
-            return
-        self._consume(payload)
-        self.cumulative += 1
-        buffer = self.buffer
-        while self.cumulative in buffer:
-            payload = buffer.pop(self.cumulative)
-            self.buffered -= len(payload)
-            self._consume(payload)
-            self.cumulative += 1
+        self.reassembly.data(body, now)
         self._check_complete(now)
 
-    def _consume(self, payload):
+    def configure(self, ack_interval, fsync):
+        """Adopt the feedback period and durability the first SETUP announces; publish files that beat it."""
+        self.ack_interval = ack_interval
+        self.fsync = fsync
+        self.configured = True
+        for current in self.unpublished:
+            self._publish(*current)
+        self.unpublished.clear()
+
+    def consume(self, payload):
+        """Take the next stream bytes in order: stage each file and publish it once whole."""
         for event in self.parser.feed(payload):
             kind = event[0]
             if kind == "open":
-                destination = _destination_parts(event[1])
+                destination = destination_parts(event[1], self.receiver.protocol.staging_dir_name)
                 staged = f"{self.session:016x}-{self.files}"
                 fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644,
                              dir_fd=self.receiver.staging_fd)
@@ -462,10 +560,10 @@ class _Session:
                 while view:
                     view = view[os.write(current[1], view):]
             else:
-                if self.count is None:
-                    self.unpublished.append(current)
-                else:
+                if self.configured:
                     self._publish(*current)
+                else:
+                    self.unpublished.append(current)
                 self.current = None
 
     def _publish(self, staged, fd, destination):
@@ -483,34 +581,20 @@ class _Session:
             os.close(parent)
 
     def _check_complete(self, now):
-        if self.done or self.count is None or self.open or self.cumulative < self.count:
+        if self.done or not self.reassembly.complete:
             return
         if not self.parser.idle:
             raise TransferError("stream ended inside a file record")
         self.done = True
-        self.buffer.clear()
-        self.buffered = 0
+        self.reassembly.release()
         self.send_done(now)
 
     def send_done(self, now):
         if now - self.last_done >= min(0.01, self.ack_interval):
             self.last_done = now
-            self.receiver.emit(self, wire.DONE, wire.DONE_BODY.pack(self.count))
+            self.receiver.emit(self, wire.DONE, wire.DONE_BODY.pack(self.reassembly.units))
 
     # -- feedback -----------------------------------------------------------
-    def missing(self):
-        ranges = []
-        previous = self.cumulative
-        for sequence in sorted(self.buffer):
-            if sequence > previous:
-                ranges.append((previous, sequence))
-                if len(ranges) == wire.MAX_REPORT_RANGES:
-                    return ranges
-            previous = sequence + 1
-        if self.count is not None and previous < self.count:
-            ranges.append((previous, self.count))
-        return ranges
-
     def tick(self, now):
         """Send a due report; return when the next one could be due."""
         if self.done or self.error is not None:
@@ -525,7 +609,7 @@ class _Session:
         return self.next_periodic if self.fresh else math.inf
 
     def _report(self, now):
-        self.receiver.emit(self, wire.REPORT, wire.encode_report(self.largest_tx, self.cumulative, self.missing()))
+        self.receiver.emit(self, wire.REPORT, self.reassembly.report())
         self.report_due = self.fresh = False
         self.last_report = now
         self.next_periodic = now + self.ack_interval
@@ -542,15 +626,15 @@ class _Session:
                 pass
         self.unpublished.clear()
         self.current = None
-        self.buffer.clear()
-        self.buffered = 0
+        self.reassembly.release()
 
 
 class Receiver:
-    def __init__(self, bind, output, key, *, staging=None, max_buffer_bytes=256 * 1024 * 1024,
-                 idle_timeout=300.0):
+    def __init__(self, protocol: StreamProtocol, bind, output, key, *, staging=None,
+                 max_buffer_bytes=256 * 1024 * 1024, idle_timeout=300.0):
         """``staging`` holds files until they are published by rename, so it must be on the
-        output's filesystem; by default it is ``.sprint-staging`` inside ``output``."""
+        output's filesystem; by default it is the protocol's staging directory inside ``output``."""
+        self.protocol = protocol
         self.key = key
         self.max_buffer_bytes = max_buffer_bytes
         self.idle_timeout = idle_timeout
@@ -558,7 +642,7 @@ class Receiver:
         output.mkdir(parents=True, exist_ok=True)
         self.root_fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            staging = output / STAGING_DIR_NAME if staging is None else Path(staging)
+            staging = output / protocol.staging_dir_name if staging is None else Path(staging)
             staging.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.staging_fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             if os.fstat(self.staging_fd).st_dev != os.fstat(self.root_fd).st_dev:
@@ -595,13 +679,13 @@ class Receiver:
 
     def emit(self, session, kind, body):
         try:
-            self.socket.sendto(wire.seal(self.key, kind, session.session, body), session.peer)
+            self.socket.sendto(self.protocol.framing.seal(self.key, kind, session.session, body), session.peer)
         except (BlockingIOError, InterruptedError):
             pass  # Feedback is idempotent; the next report repeats it.
 
     def _datagram(self, datagram, peer, now):
         try:
-            kind, session_id, body = wire.open_datagram(self.key, datagram)
+            kind, session_id, body = self.protocol.framing.open(self.key, datagram)
         except wire.WireError:
             return
         if kind not in (wire.SETUP, wire.DATA):
@@ -610,7 +694,7 @@ class Receiver:
         if session is None:
             if abs(time.time() - (session_id >> 32)) > SESSION_MAX_AGE_S:
                 return
-            session = self.sessions[session_id] = _Session(self, peer, session_id, now)
+            session = self.sessions[session_id] = Session(self, peer, session_id, now)
         elif session.peer != peer:
             return
         session.last_activity = now
@@ -623,13 +707,14 @@ class Receiver:
             session.send_done(now)
             return
         session.fresh = True
+        session.received += 1
         try:
             if kind == wire.DATA:
                 session.on_data(body, now)
             else:
                 session.on_setup(body, now)
         except (OSError, ValueError, TransferError) as exc:
-            print(f"sprint: session {session_id:016x} failed: {exc}", file=sys.stderr, flush=True)
+            print(f"{self.protocol.name}: session {session_id:016x} failed: {exc}", file=sys.stderr, flush=True)
             session.close()
             # The session stays known until it expires, so its datagrams cannot restart it.
             session.error = str(exc)[:512].encode("utf-8", "replace")
@@ -667,27 +752,12 @@ class Receiver:
         self.socket.close()
 
 
-def walk_sources(paths):
-    for raw in paths:
-        root = Path(os.path.abspath(raw))
-        if root.is_symlink():
-            raise TransferError(f"symlink source is not supported: {root}")
-        if root.is_file():
-            yield root.name, root
-        elif root.is_dir():
-            for directory, subdirectories, names in os.walk(root):
-                subdirectories.sort()
-                for name in sorted(names):
-                    path = Path(directory, name)
-                    if path.is_symlink() or not path.is_file():
-                        raise TransferError(f"only regular files are supported: {path}")
-                    yield path.relative_to(root).as_posix(), path
-        else:
-            raise TransferError(f"source does not exist or is not regular: {root}")
+# -- command line ---------------------------------------------------------------
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(prog="python -m protocols.sprint.transfer", description=__doc__,
+def main(protocol: StreamProtocol, argv=None):
+    """The ``keygen``, ``receive`` and ``send`` commands of ``python -m <protocol.module>``."""
+    parser = argparse.ArgumentParser(prog=f"python -m {protocol.module}", description=protocol.description,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     keygen = commands.add_parser("keygen", help="create a private 256-bit shared authentication key")
@@ -697,17 +767,17 @@ def main(argv=None):
     receive.add_argument("--output", required=True, type=Path)
     receive.add_argument("--staging", type=Path,
                          help="directory on the output's filesystem for unpublished files "
-                              f"(default: OUTPUT/{STAGING_DIR_NAME})")
+                              f"(default: OUTPUT/{protocol.staging_dir_name})")
     receive.add_argument("--key-file", required=True, type=Path)
     receive.add_argument("--max-buffer-bytes", type=int, default=256 * 1024 * 1024,
-                         help="out-of-order stream bytes held per session (default: 256 MiB)")
+                         help="stream bytes held per session until repair completes them (default: 256 MiB)")
     receive.add_argument("--idle-timeout", type=float, default=300.0)
     send_command = commands.add_parser("send", help="send files and directory trees")
     send_command.add_argument("--to", required=True)
     send_command.add_argument("--key-file", required=True, type=Path)
     send_command.add_argument("--timeout", type=float, default=3600.0)
-    defaults = SprintOptions()
-    for item in fields(SprintOptions):
+    defaults = protocol.options()
+    for item in fields(protocol.options):
         flag = "--" + item.name.replace("_", "-")
         if item.type in (bool, "bool"):
             send_command.add_argument(flag, action="store_true")
@@ -722,9 +792,9 @@ def main(argv=None):
             with os.fdopen(fd, "w") as stream:
                 stream.write(secrets.token_hex(32) + "\n")
         elif args.command == "receive":
-            receiver = Receiver(parse_address(args.bind, bind=True), args.output, wire.load_key(args.key_file),
-                                staging=args.staging, max_buffer_bytes=args.max_buffer_bytes,
-                                idle_timeout=args.idle_timeout)
+            receiver = Receiver(protocol, parse_address(args.bind, bind=True), args.output,
+                                wire.load_key(args.key_file), staging=args.staging,
+                                max_buffer_bytes=args.max_buffer_bytes, idle_timeout=args.idle_timeout)
             try:
                 host, port = receiver.socket.getsockname()
                 print(f"Listening on {host}:{port}", flush=True)
@@ -732,20 +802,21 @@ def main(argv=None):
             finally:
                 receiver.close()
         else:
-            options = SprintOptions.from_mapping({item.name: getattr(args, item.name) for item in fields(SprintOptions)})
-            result = send(args.to, wire.load_key(args.key_file), list(walk_sources(args.paths)), options, args.timeout)
+            options = protocol.options.from_mapping({item.name: getattr(args, item.name)
+                                                     for item in fields(protocol.options)})
+            result = send(protocol, args.to, wire.load_key(args.key_file), list(walk_sources(args.paths)),
+                          options, args.timeout)
             print(json.dumps(result, sort_keys=True), flush=True)
         return 0
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, TransferError, TimeoutError) as exc:
-        print(f"sprint: {exc}", file=sys.stderr, flush=True)
+        print(f"{protocol.name}: {exc}", file=sys.stderr, flush=True)
         return 1
 
 
-__all__ = ["Receiver", "STAGING_DIR_NAME", "Sender", "SourceStream", "SprintOptions", "TransferError", "main",
-           "parse_address", "send", "walk_sources"]
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+__all__ = [
+    "FINISHED_SESSION_TTL_S", "Outbound", "Reassembly", "Receiver", "SESSION_MAX_AGE_S", "SETUP_COPIES",
+    "Sender", "SenderRepair", "Session", "SourceStream", "StreamOptions", "StreamProtocol", "TransferError",
+    "destination_parts", "main", "parse_address", "send", "walk_sources",
+]

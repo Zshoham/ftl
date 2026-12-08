@@ -1,5 +1,5 @@
 """Sprint: one paced, authenticated UDP stream of every file, repaired from sparse loss reports.
 
-transfer holds the sender, receiver and CLI; wire owns the datagram and record
-formats; benchmark adapts uploads to experiments; lab is the managed-lab
-integration."""
+repair is Sprint's adapter to the shared paced-stream transport
+(:mod:`protocols.stream`): numbered packets, ordered reassembly and loss-report
+repair; wire owns the datagram and record formats and the capture decoder."""

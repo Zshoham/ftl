@@ -1,15 +1,10 @@
 """RaptorQ transfer version 1 datagrams, block layout and capture decoder.
 
-Every datagram is ``envelope | body | tag``: the envelope is the magic ``Q1``,
-a kind byte and the 64-bit session; the tag is the first 16 bytes of
-HMAC-SHA256 over everything before it under the pre-shared key. Datagrams are
-authenticated, NOT encrypted.
-
-The session carries Sprint's record stream (every file in order as
-``size:u64 | path_length:u16 | path | contents``, see
-:mod:`protocols.sprint.wire`). The stream is cut into ``T``-byte symbols and
-the symbols are partitioned into source blocks of at most ``max_block_symbols``
-as RFC 6330 section 4.4.1.2 partitions them: the first blocks get one symbol
+Datagrams use the paced-stream framing of :mod:`protocols.stream.wire` under the
+magic ``Q1``, and carry its record stream (every file in order). The stream is
+cut into ``T``-byte symbols and the symbols are partitioned into source blocks
+of at most ``max_block_symbols`` as RFC 6330 section 4.4.1.2 partitions them:
+the first blocks get one symbol
 more than the rest. Each block is one RaptorQ object (one source block, no
 sub-blocks), so encoding symbol ``esi < K`` is stream bytes
 ``[start + esi*T, start + (esi+1)*T)`` and higher ESIs are repair symbols. A
@@ -32,12 +27,22 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass, field
-import hmac
 import struct
 
-from protocols.sprint.wire import (
+from protocols.stream.wire import (
+    DATA,
+    DONE,
+    DONE_BODY,
+    ENVELOPE,
+    ERROR,
+    FLAG_FSYNC,
     IP_UDP_BYTES,
+    MAX_DATAGRAM,
     RECORD_HEADER,
+    REPORT,
+    SETUP,
+    TAG_BYTES,
+    Framing,
     RecordParser,
     WireError,
     link_bytes,
@@ -46,9 +51,6 @@ from protocols.sprint.wire import (
 )
 
 MAGIC = b"Q1"
-SETUP, DATA, REPORT, DONE, ERROR = range(1, 6)
-ENVELOPE = struct.Struct("!2sBQ")
-TAG_BYTES = 16
 # tx, stream length (streaming: announced block count), symbol bytes, max block symbols, ack interval ms, flags
 SETUP_BODY = struct.Struct("!IQHHHB")
 DATA_HEADER = struct.Struct("!II")        # tx, block
@@ -57,12 +59,9 @@ PAYLOAD_ID = struct.Struct("!I")          # sbn:u8 (always 0) | esi:u24
 # largest tx seen, forward datagrams received, decoded block prefix, entry count
 REPORT_HEADER = struct.Struct("!IIIH")
 ENTRY = struct.Struct("!IH")              # block, symbols still needed
-DONE_BODY = struct.Struct("!I")           # block count
-FLAG_FSYNC = 1
 FLAG_STREAM = 2
 FLAG_FINAL = 4
 ALIGNMENT = 8                             # RaptorQ symbol alignment of the codec
-MAX_DATAGRAM = 65507
 DATA_OVERHEAD = ENVELOPE.size + DATA_HEADER.size + PAYLOAD_ID.size + TAG_BYTES
 MAX_SYMBOL = (MAX_DATAGRAM - DATA_OVERHEAD) // ALIGNMENT * ALIGNMENT
 # Largest single-frame symbol: a 1500-byte MTU leaves 1472 UDP payload bytes.
@@ -74,23 +73,7 @@ MAX_ESI = (1 << 24) - 1
 MAX_BLOCK_BYTES = 8 * 1024 * 1024
 MAX_REPORT_ENTRIES = 64
 
-
-def seal(key: bytes, kind: int, session: int, body: bytes) -> bytes:
-    unsigned = ENVELOPE.pack(MAGIC, kind, session) + body
-    return unsigned + hmac.digest(key, unsigned, "sha256")[:TAG_BYTES]
-
-
-def open_datagram(key: bytes, datagram: bytes) -> tuple[int, int, memoryview]:
-    """Return ``(kind, session, body)`` of an authentic datagram."""
-    if len(datagram) < ENVELOPE.size + TAG_BYTES:
-        raise WireError("short datagram")
-    view = memoryview(datagram)
-    if not hmac.compare_digest(view[-TAG_BYTES:], hmac.digest(key, view[:-TAG_BYTES], "sha256")[:TAG_BYTES]):
-        raise WireError("authentication failed")
-    magic, kind, session = ENVELOPE.unpack_from(datagram)
-    if magic != MAGIC or not SETUP <= kind <= ERROR:
-        raise WireError("unsupported envelope")
-    return kind, session, view[ENVELOPE.size:-TAG_BYTES]
+FRAMING = Framing(MAGIC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,8 +229,8 @@ class CapturedFiles:
 
 __all__ = [
     "ALIGNMENT", "Block", "CapturedFiles", "DATA", "DATA_HEADER", "DATA_OVERHEAD", "DONE", "DONE_BODY", "ENTRY",
-    "ENVELOPE", "ERROR", "FLAG_FSYNC", "FLAG_STREAM", "FLAG_FINAL", "STREAM_DATA_HEADER", "FRAME_SYMBOL", "IP_UDP_BYTES", "MAX_BLOCK_BYTES", "MAX_BLOCK_SYMBOLS",
+    "ENVELOPE", "ERROR", "FLAG_FSYNC", "FLAG_STREAM", "FLAG_FINAL", "FRAMING", "STREAM_DATA_HEADER", "FRAME_SYMBOL", "IP_UDP_BYTES", "MAX_BLOCK_BYTES", "MAX_BLOCK_SYMBOLS",
     "MAX_ESI", "MAX_REPORT_ENTRIES", "MAX_SYMBOL", "PAYLOAD_ID", "REPORT", "REPORT_HEADER", "SETUP", "SETUP_BODY",
-    "TAG_BYTES", "WireError", "decode_report", "encode_report", "link_bytes", "load_key", "open_datagram",
-    "partition", "record_header", "seal",
+    "TAG_BYTES", "WireError", "decode_report", "encode_report", "link_bytes", "load_key",
+    "partition", "record_header",
 ]

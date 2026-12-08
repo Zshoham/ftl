@@ -117,7 +117,7 @@ Subclass `LabIntegration`. The lab owns namespaces, shaping, capture, timing and
 
 Goodput is what the decoder says reached the receiver for the first time: the lab runs it over the sender's capture (first packet per file) and then the receiver's, deduplicating ranges per stream. TCP protocols reuse `TcpStreams` (`exclude_ports` drops control connections; `files` names one connection per file in order, as FTP does); a datagram protocol decodes its own framing, as `CapturedFiles` in `protocols/bsr/wire.py` does.
 
-`SubprocessReceiver` runs a real child process and waits for a readiness line; `context.tools["python"]` is the interpreter to start Python receivers with. References: `protocols/standard/lab.py`, `protocols/bsr/lab.py`, `protocols/sprint/lab.py`.
+`SubprocessReceiver` runs a real child process and waits for a readiness line; `context.tools["python"]` is the interpreter to start Python receivers with. References: `protocols/standard/lab.py`, `protocols/bsr/lab.py`, `protocols/stream/integration.py`.
 
 The lab owns the storage layout; the receiver only fills it:
 
