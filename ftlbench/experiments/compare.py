@@ -14,9 +14,10 @@ and SHA256-verifies every file afterwards (ftlbench.experiments.network). Every
 trial is therefore an independent cold start: no receiver state, connection or
 file history carries between trials.
 
-Candidates run in a per-repetition order shuffled with random.Random(seed), and
-every candidate in a repetition uses the same trial seed derived from the
-experiment seed, so the sequence is reproducible. The lab's tools and receiver
+Trials run in the order of the Trial plan (``Experiment.trials()``): each
+repetition runs every candidate once, in an order shuffled from the experiment
+seed, and every candidate in a repetition shares one trial seed derived from
+it, so the sequence is reproducible. The lab's tools and receiver
 libraries are resolved for every configured protocol before the run directory
 exists, so a missing dependency fails immediately and leaves no partial run.
 Rows are appended to results.jsonl as each trial finishes; results.json,
@@ -62,7 +63,6 @@ import hashlib
 import importlib.util
 import os
 import platform
-import random
 import shutil
 import subprocess
 import sys
@@ -351,7 +351,7 @@ def _finalize(recorder, aborted):
         "seed": experiment.seed,
         "repetitions": experiment.repetitions,
         "candidates": [candidate.name for candidate in experiment.candidates],
-        "trials_planned": len(experiment.candidates) * experiment.repetitions,
+        "trials_planned": experiment.trial_count,
         "trials_completed": len(rows),
         "failures": sum(not succeeded(row) for row in rows),
         "infrastructure_errors": sum(bool(row.get("infrastructure_error")) for row in rows),
@@ -367,7 +367,7 @@ def run(experiment: Experiment, output) -> int:
     recorder = RunRecorder(output, experiment, _manifest(experiment))
     _archive_source(output, recorder.manifest)
 
-    planned = len(experiment.candidates) * experiment.repetitions
+    planned = experiment.trial_count
     rows = recorder.rows
     aborted = None
     interrupted = False
@@ -382,37 +382,29 @@ def run(experiment: Experiment, output) -> int:
              **({"arrival_s": arrivals[entry.relative]} if experiment.arrivals is not None else {})}
             for entry in sorted(files, key=lambda entry: entry.relative)
         ])
-        rng = random.Random(experiment.seed)
-        index = 0
-        for repetition in range(1, experiment.repetitions + 1):
-            order = list(experiment.candidates)
-            rng.shuffle(order)
-            seed = (experiment.seed + repetition) % 2147483647 + 1
-            for position, candidate in enumerate(order):
-                index += 1
-                directory = output / "trials" / f"{index:04d}-{candidate.name}"
-                directory.mkdir(parents=True)
-                base = {"candidate": candidate.name, "protocol": candidate.protocol, "trial": repetition,
-                        "seed": seed, "order": position,
-                        "trial_dir": directory.relative_to(output).as_posix(),
-                        "started_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-                try:
-                    result = run_trial(experiment, candidate, temporary / "workload", files, directory, seed)
-                except KeyboardInterrupt:
-                    raise
-                except Exception as error:
-                    row = recorder.record(_failure_row(base, error), candidate=candidate.name, trial=repetition)
-                    _print_progress(row, len(rows), planned)
-                    aborted = {"reason": f"infrastructure error in trial {index} "
-                                         f"({candidate.name} repetition {repetition})",
-                               "error": row["error"], "planned_trials": planned,
-                               "completed_trials": len(rows)}
-                    break
-                row = recorder.record(_result_row(base, result, output, directory),
-                                      candidate=candidate.name, trial=repetition)
+        for trial in experiment.trials():
+            candidate = trial.candidate
+            directory = output / "trials" / trial.directory
+            directory.mkdir(parents=True)
+            base = {"candidate": candidate.name, "protocol": candidate.protocol, "trial": trial.repetition,
+                    "seed": trial.seed, "order": trial.order,
+                    "trial_dir": directory.relative_to(output).as_posix(),
+                    "started_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            try:
+                result = run_trial(experiment, trial, temporary / "workload", files, directory)
+            except KeyboardInterrupt:
+                raise
+            except Exception as error:
+                row = recorder.record(_failure_row(base, error), candidate=candidate.name, trial=trial.repetition)
                 _print_progress(row, len(rows), planned)
-            if aborted is not None:
+                aborted = {"reason": f"infrastructure error in trial {trial.index} "
+                                     f"({candidate.name} repetition {trial.repetition})",
+                           "error": row["error"], "planned_trials": planned,
+                           "completed_trials": len(rows)}
                 break
+            row = recorder.record(_result_row(base, result, output, directory),
+                                  candidate=candidate.name, trial=trial.repetition)
+            _print_progress(row, len(rows), planned)
     except KeyboardInterrupt:
         interrupted = True
     except Exception as error:  # harness bug: keep the partial audit trail, then re-raise

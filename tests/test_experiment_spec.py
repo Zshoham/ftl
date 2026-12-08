@@ -45,6 +45,40 @@ class ExperimentSpecTests(unittest.TestCase):
             third = generate_workload(resolve_experiment(different), root / "third")
             self.assertNotEqual(first[0].sha256, third[0].sha256)
 
+    def test_the_trial_plan_runs_every_candidate_once_per_repetition_reproducibly(self):
+        spec = {**self.spec(), "repetitions": 3,
+                "candidates": [{"name": name, "protocol": name} for name in ("http", "ftp", "rsync")]}
+        plan = list(resolve_experiment(spec).trials())
+        # The shuffled order and trial seeds are a reproducibility contract: same experiment seed, same plan.
+        self.assertEqual(
+            [(trial.index, trial.repetition, trial.order, trial.seed, trial.candidate.name) for trial in plan],
+            [(1, 1, 0, 44, "ftp"), (2, 1, 1, 44, "http"), (3, 1, 2, 44, "rsync"),
+             (4, 2, 0, 45, "rsync"), (5, 2, 1, 45, "ftp"), (6, 2, 2, 45, "http"),
+             (7, 3, 0, 46, "ftp"), (8, 3, 1, 46, "rsync"), (9, 3, 2, 46, "http")],
+        )
+        self.assertEqual([trial.directory for trial in plan[:2]], ["0001-ftp", "0002-http"])
+
+    def test_trial_directories_stay_one_component_while_candidates_keep_their_labels(self):
+        labels = ("http", "../../escape", "a/b\\c", "tab\there")
+        spec = {**self.spec(), "candidates": [{"name": label, "protocol": "http"} for label in labels]}
+        experiment = resolve_experiment(spec)
+        directories = {trial.candidate.name: trial.directory for trial in experiment.trials()}
+        self.assertEqual({label: directory[5:] for label, directory in directories.items()},
+                         {"http": "http", "../../escape": ".._.._escape", "a/b\\c": "a_b_c", "tab\there": "tab_here"})
+        for directory in directories.values():
+            self.assertEqual(Path("trials", directory).parent, Path("trials"))
+        self.assertEqual([candidate["name"] for candidate in experiment.document["candidates"]], list(labels))
+
+    def test_trial_directory_falls_back_to_index_past_the_byte_limit(self):
+        boundary = "é" * 125  # plus "0001-" is exactly 255 UTF-8 bytes
+        for label, expected in ((boundary, "0001-" + boundary), (boundary + "a", "0001")):
+            spec = {**self.spec(), "candidates": [{"name": label, "protocol": "http"}]}
+            trial = next(resolve_experiment(spec).trials())
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as root:
+                self.assertEqual(trial.candidate.name, label)
+                self.assertEqual(trial.directory, expected)
+                (Path(root) / trial.directory).mkdir()
+
     def test_passes_repeat_the_file_set_under_distinct_paths_with_distinct_content(self):
         spec = self.spec()
         spec["workload"]["passes"] = 10

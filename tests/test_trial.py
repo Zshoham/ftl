@@ -310,9 +310,10 @@ class TrialTests(unittest.TestCase):
             "registry.load('tests.trial_protocol')\n"
             "experiment = types.SimpleNamespace(network={}, timeout_s=1, protocol_modules=(), "
             "arrival_times=(), arrivals=None)\n"
-            "candidate = types.SimpleNamespace(protocol='trial-test', settings={})\n"
+            "planned = types.SimpleNamespace(seed=1, candidate=types.SimpleNamespace(protocol='trial-test', "
+            "settings={}))\n"
             "try:\n"
-            "    network.run_trial(experiment, candidate, Path(sys.argv[1]), [], Path(sys.argv[2]), 1)\n"
+            "    network.run_trial(experiment, planned, Path(sys.argv[1]), [], Path(sys.argv[2]))\n"
             "except RuntimeError as error:\n"
             "    print('refused:', error)\n"
         )

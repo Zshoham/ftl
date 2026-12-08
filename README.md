@@ -156,6 +156,7 @@ Every run directory contains:
 - `statistics.json`, `summaries.csv`, `comparisons.csv`: per-candidate summaries (mean, bootstrap interval, median, quartiles, outlier trials, per-trial observations) and matched-trial differences between candidates; `summary.json`: planned and completed trials and any abort reason.
 - `report.html`: the self-contained report.
 - `trials/NNNN-<candidate>/`: logs, exact shaping commands (`shaping.log`), `tc` qdisc state of each direction, environment facts, the received files (`receiver/`), `traffic.pcap` (sender end), `receiver.pcap` (receiver end) and `timeline.json`.
+  The directory suffix replaces unsafe characters with `_`; if the name would exceed 255 bytes, the directory uses the trial index alone. Result rows keep the original candidate label.
 
 Each trial's receiver writes into `receiver/`, which the lab creates empty. A second empty directory on the same filesystem, `receiver-scratch/`, is the receiver's own space for staging files before publishing them by rename and for any protocol state; the lab removes it after the trial. A trial verifies only if `receiver/` then holds exactly the offered files, with matching sizes and SHA-256 digests, and nothing else: no extra file, directory or symlink.
 

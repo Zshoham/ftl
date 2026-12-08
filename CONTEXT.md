@@ -63,6 +63,9 @@ The experiment's name as recorded on every result row.
 **Trial**:
 One candidate's transfer of the whole workload to a fresh, empty receiver. Trials of one repetition share a trial label and seed across candidates.
 
+**Trial plan**:
+The ordered Trials an experiment runs (`Experiment.trials()`): each repetition runs every candidate once, in an order shuffled from the experiment seed, and each planned Trial carries its run index, repetition (trial label), position and seed. Derived from the experiment alone, before any Trial runs.
+
 **Workload**:
 A planned set of generated files offered in each trial, either up front or gradually on an arrival schedule, optionally repeated as several **passes** within one protocol session.
 

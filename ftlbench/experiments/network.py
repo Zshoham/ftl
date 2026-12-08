@@ -71,7 +71,7 @@ import time
 
 from ftlbench import processes
 from ftlbench.experiments import lab_server, roles
-from ftlbench.experiments.document import Candidate, Experiment
+from ftlbench.experiments.document import Experiment, PlannedTrial
 from ftlbench.experiments.lab_contract import LAB_ADDRESS, LabSecrets, PrepareContext, WorkerConfig
 from ftlbench.experiments.trial import LINK_FIELDS
 from ftlbench.experiments.types import Files
@@ -79,8 +79,7 @@ from ftlbench.experiments.types import Files
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def run_trial(experiment: Experiment, candidate: Candidate, source: Path, files: Files, output: Path,
-              seed: int) -> dict:
+def run_trial(experiment: Experiment, planned: PlannedTrial, source: Path, files: Files, output: Path) -> dict:
     """Run one real transfer of ``files`` to a cold receiver and measure it.
 
     ``output`` must be an already created trial directory.  The receiver is
@@ -88,9 +87,9 @@ def run_trial(experiment: Experiment, candidate: Candidate, source: Path, files:
     ``traffic.pcap`` there.  Returns the trial result described in the project
     contract; raises ``RuntimeError`` when the lab itself cannot run.
     """
-    protocol = candidate.protocol
+    protocol = planned.candidate.protocol
     lab = lab_server.integration(protocol)
-    protocol_options = dict(candidate.settings)
+    protocol_options = dict(planned.candidate.settings)
     network = {direction: dict(link) for direction, link in experiment.network.items()}
     timeout_s = float(experiment.timeout_s)
     trial = Path(output)
@@ -101,7 +100,7 @@ def run_trial(experiment: Experiment, candidate: Candidate, source: Path, files:
     if not source_path.is_dir():
         raise ValueError("source must be an existing directory")
     entries = list(files)
-    seed_value = int(seed)
+    seed_value = int(planned.seed)
 
     tools = lab_server.resolve_tools(protocol)
     lab_server.check_protocol_dependencies(protocol)

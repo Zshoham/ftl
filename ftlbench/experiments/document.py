@@ -18,7 +18,8 @@ from dataclasses import dataclass
 import json
 from pathlib import Path, PurePosixPath
 import random
-from typing import Any, Mapping
+import re
+from typing import Any, Iterator, Mapping
 
 from ftlbench import registry
 from ftlbench.settings import Field, Settings, boolean, integer, number
@@ -70,6 +71,7 @@ ANALYSIS = Settings("analysis", "Analysis", {
 })
 _TOP_LEVEL = {"$schema", "schema_version", "name", *EXPERIMENT_FIELDS, "protocols",
               "workload", "candidates", "network", "analysis"}
+_UNSAFE_COMPONENT = re.compile(r"[/\\\x00-\x1f\x7f\ud800-\udfff]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +82,33 @@ class Candidate:
 
     def as_dict(self) -> dict[str, Any]:
         return {"name": self.name, "protocol": self.protocol, "settings": dict(self.settings)}
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedTrial:
+    """One Trial of the plan: which Candidate runs, under which trial label and seed, in which position.
+
+    ``index`` counts trials in run order from 1; ``repetition`` is the trial
+    label every candidate of one repetition shares, as does ``seed``; ``order``
+    is the candidate's position within its repetition.
+    """
+
+    index: int
+    repetition: int
+    order: int
+    seed: int
+    candidate: Candidate
+
+    @property
+    def directory(self) -> str:
+        """The trial directory's name under ``trials/``: one path component whatever the candidate's name.
+
+        Replace unsafe characters with ``_``. If the component would exceed
+        255 bytes, use the unique trial index alone; the result row retains the label.
+        """
+        index = f"{self.index:04d}"
+        component = f"{index}-{_UNSAFE_COMPONENT.sub('_', self.candidate.name)}"
+        return component if len(component.encode("utf-8")) <= 255 else index
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +158,27 @@ class Experiment:
                 gap *= sizes[index % len(sizes)] / reference
             times.append(times[-1] + gap)
         return tuple(times)
+
+    @property
+    def trial_count(self) -> int:
+        """How many Trials :meth:`trials` yields."""
+        return len(self.candidates) * self.repetitions
+
+    def trials(self) -> Iterator[PlannedTrial]:
+        """Every Trial in run order: each repetition runs every candidate once, in an order shuffled from ``seed``.
+
+        Repetition ``r`` uses trial seed ``(seed + r) % 2147483647 + 1`` for every candidate. Trials are
+        produced one repetition at a time, so the plan is never held whole.
+        """
+        rng = random.Random(self.seed)
+        index = 0
+        for repetition in range(1, self.repetitions + 1):
+            order = list(self.candidates)
+            rng.shuffle(order)
+            seed = (self.seed + repetition) % 2147483647 + 1
+            for position, candidate in enumerate(order):
+                index += 1
+                yield PlannedTrial(index, repetition, position, seed, candidate)
 
     @property
     def document(self) -> dict[str, Any]:
@@ -357,5 +407,4 @@ def load_experiment(path: Path) -> Experiment:
     return resolve_experiment(value, base=path.resolve().parent)
 
 
-__all__ = ["ANALYSIS", "ARRIVALS", "Candidate", "DEFAULT_NAME", "EXPERIMENT_FIELDS", "Experiment", "LINK", "PASSES", "SIZE_BYTES",
-           "json_schema", "load_experiment", "resolve_experiment"]
+__all__ = ["Candidate", "Experiment", "PlannedTrial", "json_schema", "load_experiment", "resolve_experiment"]
