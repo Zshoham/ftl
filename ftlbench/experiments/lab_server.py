@@ -707,8 +707,8 @@ class _NamespacesHost:
         """Wire metrics from both captures: attempts, losses, goodput, phases and the timeline."""
         notes = [
             "both endpoints are captured: each direction's wire bytes and frames are what the sending side "
-            "transmitted (before emulated loss, retransmissions included); lost frames are sent frames the "
-            "other side never received, cross-checked against netem's drop counter",
+            "transmitted (before emulated loss, retransmissions included); loss is estimated from sent frames "
+            "missing from the far capture after drain, cross-checked against netem's drop counter",
         ]
         values: dict = {}
         document = None

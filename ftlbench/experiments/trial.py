@@ -31,16 +31,13 @@ from typing import Any, Protocol
 from ftlbench import registry
 from ftlbench.experiments import runner
 from ftlbench.experiments.lab_contract import LabError, WorkerConfig
-from ftlbench.metrics import telemetry_values
+from ftlbench.metrics import fields, telemetry_values
 from ftlbench.reporting.timeline import PHASE_FIELDS, completion_metrics, deliveries
 
 TIMELINE_NAME = "timeline.json"
-# Link fields every managed row carries; None when the wire could not be observed.
-LINK_FIELDS = (
-    "forward_wire_bytes", "reverse_wire_bytes", "forward_frames", "reverse_frames",
-    "forward_lost_frames", "reverse_lost_frames", "forward_lost_bytes", "reverse_lost_bytes",
-    "forward_duplicate_bytes", "forward_netem_drops", "reverse_netem_drops", "other_frames",
-)
+# Link fields every managed row carries (capture measurements and netem's counters); None when the wire could
+# not be observed.
+LINK_FIELDS = fields("capture", "netem")
 # A trial gets the transfer timeout plus this budget to provision, drain and
 # verify before it reports an infrastructure failure.
 DEADLINE_GRACE_S = 45.0

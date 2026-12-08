@@ -13,12 +13,18 @@ from numbers import Real
 from statistics import mean, median, stdev
 from typing import Any
 
-from ftlbench.metrics import METRICS as METRIC_DEFINITIONS, TELEMETRY_PREFIX
+from ftlbench.metrics import METRICS as METRIC_DEFINITIONS, TELEMETRY_PREFIX, metric as metric_definition
 
 # Shared metrics summarized for every candidate; protocol telemetry fields
 # (``proto.*``) present in the rows are summarized after them.
 METRICS = tuple(item.key for item in METRIC_DEFINITIONS if item.summarize)
 DERIVED_METRICS = {item.key: item.derive for item in METRIC_DEFINITIONS if item.derive is not None}
+
+
+def _unit(metric: str) -> str | None:
+    """The catalog unit of ``metric``; ``None`` for protocol telemetry, which declares none."""
+    definition = metric_definition(metric)
+    return definition.unit if definition is not None else None
 
 
 def metrics_for(rows: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
@@ -236,6 +242,7 @@ def analyze(
                 "scenario": scenario,
                 "candidate": candidate,
                 "metric": metric,
+                "unit": _unit(metric),
                 "trials_total": len(group_rows),
                 "trials_ok": trials_ok,
                 "n": len(observations),
@@ -297,6 +304,7 @@ def analyze(
                         "candidate_a": candidate_a,
                         "candidate_b": candidate_b,
                         "metric": metric,
+                        "unit": _unit(metric),
                         "total_pairs": len(union),
                         "n": len(differences),
                         "missing_pairs": len(union) - len(differences),

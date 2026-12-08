@@ -6,7 +6,7 @@ enhanced packet blocks, including per-interface timestamp resolution/offset and
 sections that switch byte order). One pass over a capture (:func:`flow_frames`)
 yields its sender/receiver frames and, optionally, every forward segment; from
 the frames of captures at both ends of a link, :func:`link_loss` finds which
-frames one end sent and the other never received. Timestamps are kept as
+frames were recorded as sent but are missing from the far capture. Timestamps are kept as
 integer nanoseconds, and malformed, truncated, untimestamped, or unsupported
 records raise instead of being guessed at.
 """

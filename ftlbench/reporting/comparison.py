@@ -625,8 +625,8 @@ def _trial_view(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-# Plain meanings of the report's jargon, shown on hover wherever the term appears.
-_GOODPUT_MEANING = "Delivered file bytes divided by the trial's elapsed time. Higher is better."
+# Plain meanings of the report's jargon, shown on hover wherever the term appears. Metric meanings
+# come from the metric catalog (ftlbench.metrics); these are the statistical terms.
 _IQR_MEANING = "The middle half of the trials: from the 25th to the 75th percentile."
 _INTERVAL_MEANING = (
     "Bootstrap range for the mean over the repetitions. Wider means the trials disagreed more; "
@@ -635,14 +635,13 @@ _INTERVAL_MEANING = (
 _TUKEY_MEANING = (
     "A standard outlier rule: more than 1.5 interquartile ranges beyond the quartiles (Appendix E)."
 )
-_TIME_MEANING = "Wall time of the client transfer command: connect, authenticate, transfer. Lower is better."
-_WIRE_MEANING = (
-    "Every byte either side put on the link, including headers, acknowledgements and retransmissions."
-)
-_OVERHEAD_MEANING = (
-    "Bytes on the link beyond the delivered files: headers, acknowledgements, control messages "
-    "and anything sent twice. Lower is cheaper."
-)
+_BETTER = {"higher": " Higher is better.", "lower": " Lower is better.", None: ""}
+
+
+def _meaning(key: str) -> str:
+    """The catalog meaning of metric ``key``, with which direction is better when the catalog says."""
+    definition = metric_definition(key)
+    return definition.meaning + _BETTER[definition.better]
 
 
 def _comparison_table(
@@ -722,12 +721,12 @@ def _comparison_table(
         rows.append([name, count, median_cell, quartiles, mean_cell, interval, elapsed, wire])
     headers = [
         "Candidate", "Verified / trials",
-        f"Median {_term('goodput', _GOODPUT_MEANING)} ({rate_unit})",
+        f"Median {_term('goodput', _meaning('goodput_Bps'))} ({rate_unit})",
         _term("Interquartile range", _IQR_MEANING),
-        f"Mean {_term('goodput', _GOODPUT_MEANING)} ({rate_unit})",
+        f"Mean {_term('goodput', _meaning('goodput_Bps'))} ({rate_unit})",
         f"Mean {_term(_esc(analysis.ci_label), _INTERVAL_MEANING)}",
-        _term("Mean time", _TIME_MEANING) + " (s)",
-        _term("Wire bytes", _WIRE_MEANING) + f" ({size_unit})",
+        _term("Mean time", _meaning("elapsed_s")) + " (s)",
+        _term("Wire bytes", _meaning("total_wire_bytes")) + f" ({size_unit})",
     ]
     caption = (
         f'<span class="label">Table 1.</span> Per-candidate goodput over verified trials, in '
@@ -1111,7 +1110,7 @@ def _goodput_figure(analysis: _Analysis, order: list[str], incomplete: bool) -> 
         spoken.append(spoken_text)
 
     caption = (
-        f'<span class="label">Figure 1a.</span> {_term("Goodput", _GOODPUT_MEANING)} of every '
+        f'<span class="label">Figure 1a.</span> {_term("Goodput", _meaning("goodput_Bps"))} of every '
         f"verified trial. Circle = one trial (red and labelled = outside the "
         f"{_term('Tukey fences', _TUKEY_MEANING)}), shaded box = "
         f"{_term('interquartile range', _IQR_MEANING)}, bar = median; the dot below is the mean "
@@ -1410,8 +1409,9 @@ def _phase_table(analysis: _Analysis, order: list[str]) -> str:
         "interquartile range in brackets. Phases come from the sender/receiver flow in each "
         "trial's capture and are defined in Appendix E."
     )
+    phases = [metric_definition(key) for key in PHASE_FIELDS]
     return _table(
-        ["Candidate", *(f"{metric_definition(key).label} (s)" for key in PHASE_FIELDS)],
+        ["Candidate", *(f"{phase.label} ({phase.unit})" for phase in phases)],
         rows, caption, align="lnnnn", key="table-2",
     )
 
@@ -1810,7 +1810,7 @@ def _overhead_table(stats: dict[str, dict[str, Any]], order: list[str]) -> str:
         "Candidate", f"Delivered ({payload_unit})", f"Forward overhead ({waste_unit})",
         *((f"Lost in transit ({waste_unit})", f"Duplicate payload ({waste_unit})",
            f"Headers, framing and control ({waste_unit})") if split else ()),
-        f"Reverse bytes ({waste_unit})", _term("Overhead", _OVERHEAD_MEANING) + " (%)",
+        f"Reverse bytes ({waste_unit})", _term("Overhead", _meaning("overhead_ratio")) + " (%)",
         "Reverse share of overhead (%)", f"Reverse rate ({rate_unit})",
         _term("Reverse link used", "Share of the configured receiver-to-sender capacity spent on "
               "acknowledgements and replies.") + " (%)",
@@ -1820,7 +1820,7 @@ def _overhead_table(stats: dict[str, dict[str, Any]], order: list[str]) -> str:
         "percentage the link carried beyond the delivered payload; reverse bytes are overhead in "
         "full, and reverse link used is their rate as a share of the configured reverse "
         "capacity. Definitions and capture points are in Appendix E."
-        + (" Forward overhead splits into bytes lost in transit, payload received a second time, "
+        + (" Forward overhead splits into estimated lost bytes, payload received a second time, "
            "and the remainder (headers, framing and control), clamped at zero."
            if split else "")
     )
@@ -1842,7 +1842,7 @@ def _overhead_section(analysis: _Analysis, spec: Mapping[str, Any], order: list[
     stats = _overhead_stats(analysis, spec)
     split = _overhead_split(stats)
     forward = (
-        "Forward overhead splits into frames lost in transit (red), payload the receiver got a "
+        "Forward overhead splits into estimated frame loss (red), payload the receiver got a "
         "second time (salmon) and the rest - headers, framing and control exchanges (grey); a "
         "part a trial did not record stays in the grey rest"
         if split else
@@ -1887,11 +1887,10 @@ def _loss_table(analysis: _Analysis, order: list[str]) -> str:
         for candidate in order if candidate in analysis.candidates
     ]
     caption = (
-        '<span class="label">Table 5.</span> Mean frames per trial each side sent, and those the '
-        "other side never received. Sent frames are captured at the sending endpoint before the "
-        "emulated link; lost frames are sent frames missing from the other endpoint's capture, "
-        "checked against netem's drop counters. Compare the loss shares with the configured loss "
-        "in Table 6."
+        '<span class="label">Table 5.</span> Mean frames sent per trial and estimated loss. '
+        "Sent frames are captured before the emulated link. Loss counts sent frames missing from "
+        "the far capture after drain; a capture can miss a delivered frame. Netem's own drop counters "
+        "provide an independent check. Compare the estimates with the configured loss in Table 6."
     )
     return _table(
         ["Candidate", "Forward sent", "Forward lost", "Forward lost (%)",
@@ -2354,7 +2353,7 @@ protocol headers, control exchanges and any payload the sender had to transmit m
 Frames the emulated loss then dropped are counted too, since the sender did transmit them. A
 capture that records fewer forward bytes than were delivered is shown as the
 negative number it is, flagged rather than clamped to zero. When recorded, it splits into
-forward bytes the link dropped, payload bytes that reached the receiver after the same bytes had
+forward bytes estimated lost from the captures, payload bytes that reached the receiver after the same bytes had
 already arrived, and the remainder (headers, framing and control), clamped at zero for display.</dd>
 <dt>Reverse overhead</dt>
 <dd>Every captured reverse byte. No payload travels receiver to sender in these experiments, so

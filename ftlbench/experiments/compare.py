@@ -50,8 +50,8 @@ divided by elapsed_s for verified successes only. Failed trials never contribute
 to means. Wire counters come from packet captures at both endpoints:
 forward_wire_bytes/forward_frames count what the sender transmitted before the
 emulated loss (retransmissions included), reverse_* what the receiver
-transmitted, *_lost_frames the frames the other side never received; all are
-null (never estimated) when unavailable. Exact shaping commands are kept in
+transmitted, *_lost_frames the sent frames missing from the far capture after
+drain; unavailable counters are null. Exact shaping commands are kept in
 each trial's shaping.log. The synthetic workload, link settings, timeout and
 single host are the whole scope of these numbers; no external dataset is pooled
 and no root privileges are used, so host scheduling adds variance.
@@ -100,10 +100,10 @@ _CAVEATS = (
     "delivered_bytes or goodput_Bps and are excluded from every mean; their count is reported.",
     "Both endpoints are captured, on either side of the emulated link. forward_wire_bytes and "
     "forward_frames count what the sender transmitted before emulated loss (retransmissions included), "
-    "not delivered bytes; reverse_* count what the receiver transmitted; *_lost_frames count frames the "
-    "other end never received, cross-checked against netem's drop counters (*_netem_drops). The link "
-    "carries no other traffic (IPv6 off, ARP off with static neighbours). Counters are null when no "
-    "capture was available, never estimated.",
+    "not delivered bytes; reverse_* count what the receiver transmitted. *_lost_frames estimate loss from "
+    "sent frames missing from the far capture after drain; netem's own counters (*_netem_drops) provide an "
+    "independent check. The link carries no other traffic (IPv6 off, ARP off with static neighbours). "
+    "Unavailable counters are null.",
     "Rate, delay, loss and queue limits are applied per direction by the network harness. Exact "
     "provisioning and shaping commands with their output are kept in each trial's shaping.log.",
     "Workload bytes, permissions and modification times are deterministic. The source files are "

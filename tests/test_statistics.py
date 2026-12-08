@@ -2,6 +2,8 @@ from fractions import Fraction
 import json
 import unittest
 
+from ftlbench.experiments.trial import LINK_FIELDS
+from ftlbench.metrics import METRICS as METRIC_CATALOG, SOURCES, fields
 from ftlbench.reporting.statistics import analyze, delivery_summaries
 
 
@@ -35,6 +37,31 @@ class StatisticsTests(unittest.TestCase):
         report = analyze([self.row(goodput_Bps=Fraction(3, 2))], resamples=100)
         decoded = json.loads(json.dumps(report))
         self.assertEqual(self.summary(decoded)["mean"], 1.5)
+
+    def test_every_catalog_metric_states_its_unit_meaning_and_source(self):
+        for item in METRIC_CATALOG:
+            with self.subTest(metric=item.key):
+                self.assertTrue(item.label and item.meaning)
+                self.assertIn(item.unit, ("B/s", "s", "B", "ratio", "frames"))
+                self.assertIn(item.source, SOURCES)
+                self.assertEqual(item.derive is not None, item.source == "derived")
+
+    def test_netem_counters_are_link_fields_but_not_capture_measurements(self):
+        netem = ("forward_netem_drops", "reverse_netem_drops")
+        self.assertEqual(fields("netem"), netem)
+        self.assertFalse(set(netem) & set(fields("capture")))  # tc's counters check the captures independently
+        self.assertEqual(set(LINK_FIELDS), {*fields("capture"), *netem})
+        with self.assertRaises(ValueError):
+            fields("pcap")
+
+    def test_summaries_and_comparisons_carry_the_catalog_unit(self):
+        rows = [self.row(protocol=protocol, seed=seed, goodput_Bps=10 * seed, elapsed_s=seed, **{"proto.files": 2})
+                for protocol in ("a", "b") for seed in (1, 2)]
+        result = analyze(rows, resamples=100)
+        self.assertEqual(self.summary(result)["unit"], "B/s")
+        self.assertEqual(self.summary(result, metric="elapsed_s")["unit"], "s")
+        self.assertIsNone(self.summary(result, metric="proto.files")["unit"])  # telemetry declares no unit
+        self.assertEqual(self.comparison(result, metric="elapsed_s")["unit"], "s")
 
     def test_known_descriptive_statistics_use_sample_standard_deviation(self):
         rows = [self.row(seed=seed, goodput_Bps=value) for seed, value in enumerate((1, 2, 3), 1)]

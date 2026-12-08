@@ -15,8 +15,8 @@ Topology and measurement points::
 Each endpoint's capture sees what that side transmits before the link impairs
 it and what arrives after, so ``forward_wire_bytes``/``forward_frames`` are what
 the sender transmitted (retransmissions included), ``reverse_*`` what the
-receiver transmitted, and ``*_lost_frames`` the frames one side sent that the
-other never received (matched frame by frame by
+receiver transmitted, and ``*_lost_frames`` the sent frames missing from the
+receiving capture (matched frame by frame by
 :func:`ftlbench.reporting.capture.link_loss`).  Before the captures stop, the
 link is drained until netem holds nothing in either direction; frames sent after
 that are left unresolved rather than counted as lost, and netem's own drop

@@ -23,13 +23,14 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from pathlib import Path
 
+from ftlbench.metrics import fields
 from ftlbench.reporting.capture import Frames
 
 MAX_BINS = 240
 FINE_INTERVAL_S = 0.001
 BULK_LOW = 0.05
 BULK_HIGH = 0.95
-PHASE_FIELDS = ("setup_s", "bulk_s", "tail_s", "max_idle_gap_s")
+PHASE_FIELDS = fields("phase")
 
 
 def phases_from_bins(interval_s: float, forward: Sequence[float], reverse: Sequence[float]) -> dict | None:
