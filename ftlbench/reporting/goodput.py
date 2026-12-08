@@ -9,21 +9,22 @@ the protocol does not reveal it. A segment that packs several files may map to
 a list of such ranges. Segments that carry no transfer payload map to
 ``None``, or to an empty range when they still mark a file's first packet.
 
-:func:`wire_delivery` runs one decoder over the sender's capture first (when
-each file's first packet was sent) and then over the receiver's capture, where
-a :class:`Coverage` of the byte ranges already received splits every arrival
+A :class:`DeliveryScan` feeds one decoder the sender's forward segments first
+(when each file's first packet was sent) and then the receiver's, where a
+:class:`Coverage` of the byte ranges already received splits every arrival
 into first-time bytes (goodput) and bytes the receiver already had
 (duplicates). A retransmission that fills a hole counts; one that repeats bytes
-that had already arrived does not.
+that had already arrived does not. :mod:`ftlbench.reporting.wire` drives it
+during the single pass over each capture.
 """
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from types import MappingProxyType
 
-from ftlbench.reporting.capture import TCP, Segment, forward_segments
+from ftlbench.reporting.capture import TCP, Segment
 
 PayloadRange = tuple[Hashable, int, int, str | None]
 Decoder = Callable[[Segment], PayloadRange | list[PayloadRange] | None]
@@ -107,27 +108,34 @@ class WireDelivery:
     first_sent_ns: Mapping[str, int]
 
 
-def wire_delivery(sender_capture: Path, receiver_capture: Path, *, sender_ip: str, receiver_ip: str,
-                  decoder: Decoder) -> WireDelivery:
-    """Run one fresh ``decoder`` over the sender's forward frames, then over the receiver's."""
-    endpoints = {"sender_ip": sender_ip, "receiver_ip": receiver_ip}
-    first_sent: dict[str, int] = {}
-    for timestamp, segment in forward_segments(sender_capture, **endpoints):
-        for decoded in _ranges(decoder(segment)):
+class DeliveryScan:
+    """One fresh ``decoder`` over the sender's forward segments (:meth:`sent`), then the receiver's."""
+
+    def __init__(self, decoder: Decoder):
+        self.decoder = decoder
+        self.first_sent: dict[str, int] = {}
+        self.coverage = Coverage()
+        self.goodput: list[tuple[int, int]] = []
+        self.duplicate = 0
+
+    def sent(self, timestamp: int, segment: Segment) -> None:
+        for decoded in _ranges(self.decoder(segment)):
             if decoded[3] is not None:
-                first_sent.setdefault(decoded[3], timestamp)
-    coverage = Coverage()
-    goodput: list[tuple[int, int]] = []
-    duplicate = 0
-    for timestamp, segment in forward_segments(receiver_capture, **endpoints):
+                self.first_sent.setdefault(decoded[3], timestamp)
+
+    def received(self, timestamp: int, segment: Segment) -> None:
         new_bytes = 0
-        for stream, start, end, _path in _ranges(decoder(segment)):
-            new = coverage.add(stream, start, end)
-            duplicate += max(end - start, 0) - new
+        for stream, start, end, _path in _ranges(self.decoder(segment)):
+            new = self.coverage.add(stream, start, end)
+            self.duplicate += max(end - start, 0) - new
             new_bytes += new
         if new_bytes:
-            goodput.append((timestamp, new_bytes))
-    return WireDelivery(tuple(goodput), duplicate, first_sent)
+            self.goodput.append((timestamp, new_bytes))
+
+    def result(self) -> WireDelivery:
+        """What the scan found; call once, after both captures. ``first_sent_ns`` is a read-only view of the
+        scan's own map, not a copy, so the scan must not be fed afterwards."""
+        return WireDelivery(tuple(self.goodput), self.duplicate, MappingProxyType(self.first_sent))
 
 
-__all__ = ["Coverage", "Decoder", "PayloadRange", "TcpStreams", "WireDelivery", "wire_delivery"]
+__all__ = ["Coverage", "Decoder", "DeliveryScan", "PayloadRange", "TcpStreams", "WireDelivery"]

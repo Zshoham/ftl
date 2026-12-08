@@ -3,18 +3,19 @@
 The reader understands classic PCAP (both byte orders, microsecond and
 nanosecond timestamps) and PCAPNG (section header, interface description, and
 enhanced packet blocks, including per-interface timestamp resolution/offset and
-sections that switch byte order). It yields the sender/receiver frames of one
-capture and, from captures at both ends of a link, which frames one end sent
-and the other never received. Timestamps are kept as integer nanoseconds, and
-malformed, truncated, untimestamped, or unsupported records raise instead of
-being guessed at.
+sections that switch byte order). One pass over a capture (:func:`flow_frames`)
+yields its sender/receiver frames and, optionally, every forward segment; from
+the frames of captures at both ends of a link, :func:`link_loss` finds which
+frames one end sent and the other never received. Timestamps are kept as
+integer nanoseconds, and malformed, truncated, untimestamped, or unsupported
+records raise instead of being guessed at.
 """
 from __future__ import annotations
 
 import hashlib
 import ipaddress
 import struct
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -480,23 +481,6 @@ def _reassembled(frame: bytes, linktype: int, pending: dict) -> bytes | None:
     return None
 
 
-def forward_segments(path: Path, *, sender_ip: str, receiver_ip: str) -> Iterator[tuple[int, Segment]]:
-    """``(timestamp_ns, segment)`` of every sender-to-receiver TCP or UDP frame, in capture order.
-
-    An IPv4 datagram split into fragments is one segment, stamped with the
-    arrival of the fragment that completed it.
-    """
-    endpoints = _endpoints(sender_ip, receiver_ip)
-    pending: dict = {}
-    with Path(path).open("rb") as stream:
-        for record in _iter_records(_Reader(stream)):
-            if _classify(record.header, record.linktype, endpoints) == _FORWARD:
-                frame = _reassembled(record.header, record.linktype, pending)
-                segment = None if frame is None else _segment(frame, record.linktype)
-                if segment is not None:
-                    yield record.timestamp_ns, segment
-
-
 @dataclass(frozen=True, slots=True)
 class _Endpoints:
     version: int
@@ -561,27 +545,41 @@ class DirectionLoss:
     lost_times_ns: tuple[tuple[int, int], ...]
 
 
-def flow_frames(path: Path, *, sender_ip: str, receiver_ip: str) -> tuple[dict[str, list[tuple[int, int, bytes]]], int]:
-    """Sender/receiver frames of one capture, per direction, in time order.
+Frames = dict[str, list[tuple[int, int, bytes]]]
+
+
+def flow_frames(path: Path, *, sender_ip: str, receiver_ip: str,
+                on_segment: Callable[[int, Segment], None] | None = None) -> tuple[Frames, int]:
+    """Sender/receiver frames of one capture, per direction, in time order, from one pass over it.
 
     Returns ``({"forward": [...], "reverse": [...]}, other)`` where each frame is
     ``(timestamp_ns, original_length, digest)``; the digest covers the whole
     captured frame, so the same frame captured at both ends of a link that does
     not rewrite frames has the same digest. ``other`` counts every frame that is
-    not sender/receiver IP traffic.
+    not sender/receiver IP traffic. ``on_segment(timestamp_ns, segment)`` is
+    called, in capture order, for every sender-to-receiver TCP or UDP segment;
+    an IPv4 datagram split into fragments is one segment, stamped with the
+    arrival of the fragment that completed it.
     """
     endpoints = _endpoints(sender_ip, receiver_ip)
-    frames: dict[str, list[tuple[int, int, bytes]]] = {"forward": [], "reverse": []}
+    frames: Frames = {"forward": [], "reverse": []}
     names = {_FORWARD: "forward", _REVERSE: "reverse"}
     other = 0
+    pending: dict = {}
     with Path(path).open("rb") as stream:
         for record in _iter_records(_Reader(stream)):
-            direction = names.get(_classify(record.header, record.linktype, endpoints))
+            kind = _classify(record.header, record.linktype, endpoints)
+            direction = names.get(kind)
             if direction is None:
                 other += 1
-            else:
-                digest = hashlib.blake2b(record.header, digest_size=16).digest()
-                frames[direction].append((record.timestamp_ns, record.original_length, digest))
+                continue
+            digest = hashlib.blake2b(record.header, digest_size=16).digest()
+            frames[direction].append((record.timestamp_ns, record.original_length, digest))
+            if on_segment is not None and kind == _FORWARD:
+                frame = _reassembled(record.header, record.linktype, pending)
+                segment = None if frame is None else _segment(frame, record.linktype)
+                if segment is not None:
+                    on_segment(record.timestamp_ns, segment)
     for series in frames.values():
         series.sort(key=lambda item: item[0])
     return frames, other
@@ -614,9 +612,8 @@ def _match(sent: list[tuple[int, int, bytes]], received: list[tuple[int, int, by
     )
 
 
-def link_loss(sender_capture: Path, receiver_capture: Path, *, sender_ip: str, receiver_ip: str,
-              until_epoch_s: float | None = None) -> dict:
-    """Per-direction attempts and losses from captures taken at both ends of an impaired link.
+def link_loss(at_sender: Frames, at_receiver: Frames, *, until_epoch_s: float | None = None) -> dict:
+    """Per-direction attempts and losses from the frames of captures taken at both ends of an impaired link.
 
     The sender's capture records forward frames as sent and reverse frames as
     received; the receiver's capture the opposite. Frames are matched by a
@@ -624,15 +621,10 @@ def link_loss(sender_capture: Path, receiver_capture: Path, *, sender_ip: str, r
     and both captures must record whole frames. ``until_epoch_s`` is the time by
     which the link had delivered or dropped every frame sent before it; later
     attempts are reported as unresolved rather than lost. Returns
-    ``{"forward": DirectionLoss, "reverse": DirectionLoss, "other_frames": int}``
-    where ``other_frames`` counts frames in either capture that are not
-    sender/receiver IP traffic.
+    ``{"forward": DirectionLoss, "reverse": DirectionLoss}``.
     """
-    at_sender, other_sender = flow_frames(sender_capture, sender_ip=sender_ip, receiver_ip=receiver_ip)
-    at_receiver, other_receiver = flow_frames(receiver_capture, sender_ip=sender_ip, receiver_ip=receiver_ip)
     until_ns = None if until_epoch_s is None else int(until_epoch_s * 1_000_000_000)
     return {
         "forward": _match(at_sender["forward"], at_receiver["forward"], until_ns),
         "reverse": _match(at_receiver["reverse"], at_sender["reverse"], until_ns),
-        "other_frames": other_sender + other_receiver,
     }

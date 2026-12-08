@@ -7,8 +7,8 @@ transfer payload that reached the receiver for the first time (``None`` when
 not recorded; see :mod:`ftlbench.reporting.goodput`). Beside the bins it holds
 the transfer phases and, for a verified trial, ``deliveries``: when the
 adapter started and when each file was first sent and became whole at the
-receiver (:func:`deliveries`). The managed lab builds it from the captures at
-both ends of the link with :func:`from_captures`.
+receiver (:func:`deliveries`). The managed lab builds it from the frames of the
+captures at both ends of the link with :func:`from_frames`.
 
 Phases are protocol-agnostic. The bulk phase is the span in which the middle
 90% of forward bytes arrived (from the bin reaching 5% of the forward total to
@@ -23,7 +23,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from pathlib import Path
 
-from ftlbench.reporting.capture import flow_frames
+from ftlbench.reporting.capture import Frames
 
 MAX_BINS = 240
 FINE_INTERVAL_S = 0.001
@@ -108,9 +108,9 @@ def from_bins(interval_s: float, forward: Sequence[float], reverse: Sequence[flo
             "goodput_bytes": coarse_goodput, "phases": phases}
 
 
-def from_captures(sender_capture: Path, receiver_capture: Path, *, sender_ip: str, receiver_ip: str,
-                  lost: dict, goodput: Iterable[tuple[int, int]] | None = None) -> dict:
-    """The arrival timeline of one lab trial from the captures at both ends of its link.
+def from_frames(at_sender: Frames, at_receiver: Frames, *, lost: dict,
+                goodput: Iterable[tuple[int, int]] | None = None) -> dict:
+    """The arrival timeline of one lab trial from the frames of the captures at both ends of its link.
 
     Forward bytes are binned when the receiver's capture recorded them, reverse
     bytes when the sender's did, so rates are what the emulated link delivered;
@@ -120,8 +120,6 @@ def from_captures(sender_capture: Path, receiver_capture: Path, *, sender_ip: st
     when unknown. Bin 0 starts at the first flow frame either capture recorded
     (``origin_epoch_s``).
     """
-    at_sender, _ = flow_frames(sender_capture, sender_ip=sender_ip, receiver_ip=receiver_ip)
-    at_receiver, _ = flow_frames(receiver_capture, sender_ip=sender_ip, receiver_ip=receiver_ip)
     starts = [series[0][0] for capture in (at_sender, at_receiver) for series in capture.values() if series]
     origin = min(starts, default=0)
     interval_ns = round(FINE_INTERVAL_S * 1_000_000_000)
@@ -194,4 +192,4 @@ def load_documents(root: Path, rows: Iterable[Mapping[str, Any]]) -> dict[str, A
 
 
 __all__ = ["BULK_HIGH", "BULK_LOW", "FINE_INTERVAL_S", "MAX_BINS", "PHASE_FIELDS", "coarsen", "completion_metrics",
-           "deliveries", "from_bins", "from_captures", "load_documents", "phases_from_bins"]
+           "deliveries", "from_bins", "from_frames", "load_documents", "phases_from_bins"]

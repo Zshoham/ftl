@@ -3,7 +3,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ftlbench.reporting.capture import CaptureError, flow_frames, link_loss
+from ftlbench.reporting.capture import CaptureError, flow_frames
+from ftlbench.reporting.wire import observe_wire
+
+
+def _no_payload(segment):
+    return None
+
 
 EPOCH = 1_700_000_000
 SENDER = "10.0.0.1"
@@ -215,8 +221,6 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual(self.read(data), ([], [], 0))
 
     def test_arrival_timeline_uses_both_captures_and_ignores_other_traffic(self):
-        from ftlbench.reporting.timeline import from_captures
-
         def frame(source, destination, marker, size=40):
             return ethernet(ipv4(bytes(source), bytes(destination), size=size)[:-1] + bytes([marker]))
 
@@ -239,8 +243,8 @@ class CaptureTests(unittest.TestCase):
             sender_path.write_bytes(pcap(at_sender, scale=1))
             receiver_path.write_bytes(pcap(at_receiver, scale=1))
             ends = {"sender_ip": SENDER, "receiver_ip": RECEIVER}
-            lost = link_loss(sender_path, receiver_path, **ends, until_epoch_s=EPOCH + 5)
-            document = from_captures(sender_path, receiver_path, **ends, lost=lost)
+            observed = observe_wire(sender_path, receiver_path, **ends, decoder=_no_payload, until_epoch_s=EPOCH + 5)
+        document, lost = observed.timeline, observed.loss
         self.assertEqual(document["origin_epoch_s"], EPOCH + 1)
         # Arrivals, as offsets from the first sent frame: forward 0.1..1.0 s (nine frames), reverse 2.1 s.
         phases = document["phases"]
@@ -284,8 +288,8 @@ class CaptureTests(unittest.TestCase):
             sender_path, receiver_path = Path(directory) / "s.pcap", Path(directory) / "r.pcap"
             sender_path.write_bytes(at_sender)
             receiver_path.write_bytes(at_receiver)
-            result = link_loss(sender_path, receiver_path, sender_ip=SENDER, receiver_ip=RECEIVER,
-                               until_epoch_s=EPOCH + 1)
+            result = observe_wire(sender_path, receiver_path, sender_ip=SENDER, receiver_ip=RECEIVER,
+                                  decoder=_no_payload, until_epoch_s=EPOCH + 1).loss
         forward, reverse = result["forward"], result["reverse"]
         self.assertEqual((forward.attempted_frames, forward.lost_frames, forward.lost_bytes), (3, 1, len(b)))
         self.assertEqual(forward.lost_times_ns, ((EPOCH * 1_000_000_000 + 1_000_000, len(b)),))

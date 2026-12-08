@@ -61,6 +61,7 @@ entry point.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Mapping
 import argparse
 import importlib.util
 import json
@@ -90,9 +91,9 @@ from ftlbench.experiments.lab_contract import (
 from ftlbench.experiments.roles import RoleProcess, emit, prepare_adapter, start_receiver
 from ftlbench.experiments.trial import DeadlineExceeded, Log, Observation, Trial, write_atomic, write_json
 from ftlbench import registry
-from ftlbench.reporting.capture import CaptureError, link_loss
-from ftlbench.reporting.goodput import wire_delivery
-from ftlbench.reporting.timeline import PHASE_FIELDS, from_captures
+from ftlbench.reporting.capture import CaptureError
+from ftlbench.reporting.timeline import PHASE_FIELDS
+from ftlbench.reporting.wire import WireObservation, observe_wire
 
 CAPTURE_NAME = "traffic.pcap"
 RECEIVER_CAPTURE_NAME = "receiver.pcap"
@@ -663,10 +664,11 @@ class _NamespacesHost:
             "link namespace; tcpdump at both endpoints"
         )
 
-    def _link_values(self, loss: dict, wire, document: dict, notes: list[str]) -> dict:
+    def _link_values(self, observed: WireObservation, notes: list[str]) -> dict:
         """Per-direction wire, loss and netem figures, with a note for every inconsistency between the captures."""
+        loss = observed.loss
         drained = self.drained.get("epoch_s") is not None
-        values = {"forward_duplicate_bytes": wire.duplicate_bytes}
+        values = {"forward_duplicate_bytes": observed.delivery.duplicate_bytes}
         for direction in ("forward", "reverse"):
             result = loss[direction]
             drops = _mapping_int(self.drained.get(direction), "drops")
@@ -698,14 +700,11 @@ class _NamespacesHost:
         if loss["other_frames"]:
             notes.append(f"{loss['other_frames']} captured frame(s) were not sender/receiver IP traffic; "
                          "the lab link is meant to carry nothing else")
-        values.update({key: (document["phases"] or {}).get(key) for key in PHASE_FIELDS})
+        values.update({key: (observed.timeline["phases"] or {}).get(key) for key in PHASE_FIELDS})
         return values
 
     def observe(self) -> Observation:
         """Wire metrics from both captures: attempts, losses, goodput, phases and the timeline."""
-        sender_path = self.trial / CAPTURE_NAME
-        receiver_path = self.trial / RECEIVER_CAPTURE_NAME
-        endpoints = {"sender_ip": SENDER_ADDRESS, "receiver_ip": LAB_ADDRESS}
         notes = [
             "both endpoints are captured: each direction's wire bytes and frames are what the sending side "
             "transmitted (before emulated loss, retransmissions included); lost frames are sent frames the "
@@ -713,17 +712,20 @@ class _NamespacesHost:
         ]
         values: dict = {}
         document = None
-        first_sent_ns: dict = {}
+        first_sent_ns: Mapping[str, int] = {}
         try:
-            loss = link_loss(sender_path, receiver_path, **endpoints, until_epoch_s=self.drained.get("epoch_s"))
-            wire = wire_delivery(sender_path, receiver_path, **endpoints,
-                                 decoder=self.lab.payload_decoder([entry["relative"] for entry in self.config.files]))
-            document = from_captures(sender_path, receiver_path, **endpoints, lost=loss, goodput=wire.goodput)
+            observed = observe_wire(
+                self.trial / CAPTURE_NAME, self.trial / RECEIVER_CAPTURE_NAME,
+                sender_ip=SENDER_ADDRESS, receiver_ip=LAB_ADDRESS,
+                decoder=self.lab.payload_decoder([entry["relative"] for entry in self.config.files]),
+                until_epoch_s=self.drained.get("epoch_s"),
+            )
         except (CaptureError, ValueError, OSError) as error:
             notes.append(f"wire-byte metrics unavailable: {error}")
         else:
-            values = self._link_values(loss, wire, document, notes)
-            first_sent_ns = wire.first_sent_ns
+            values = self._link_values(observed, notes)
+            document = observed.timeline
+            first_sent_ns = observed.delivery.first_sent_ns
         notes.extend(self.capture.notes)
         notes.extend(self.receiver.stopped.get("capture_notes") or [])
         notes.extend(f"link: {command}" for command in self.path.ready.get("shaping") or [])

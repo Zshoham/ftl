@@ -8,8 +8,9 @@ from pathlib import Path
 from protocols.bsr import wire
 from protocols.sprint import wire as sprint_wire
 from protocols.reliable import DataFrame
-from ftlbench.reporting.capture import forward_segments
-from ftlbench.reporting.goodput import TcpStreams, wire_delivery
+from ftlbench.reporting.capture import flow_frames
+from ftlbench.reporting.goodput import TcpStreams
+from ftlbench.reporting.wire import observe_wire
 
 EPOCH = 1_700_000_000
 SENDER, RECEIVER = bytes([10, 0, 0, 1]), bytes([10, 0, 0, 2])
@@ -48,7 +49,7 @@ def delivery(sent, received, decoder):
         sender, receiver = Path(directory) / "s.pcap", Path(directory) / "r.pcap"
         sender.write_bytes(pcap(sent))
         receiver.write_bytes(pcap(received))
-        return wire_delivery(sender, receiver, **ENDS, decoder=decoder)
+        return observe_wire(sender, receiver, **ENDS, decoder=decoder).delivery
 
 
 class TcpGoodputTests(unittest.TestCase):
@@ -138,7 +139,8 @@ class FragmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "c.pcap"
             path.write_bytes(pcap(frames))
-            segments = list(forward_segments(path, **ENDS))
+            segments = []
+            flow_frames(path, **ENDS, on_segment=lambda timestamp, segment: segments.append((timestamp, segment)))
         # The second datagram lost a fragment, so it never becomes a segment.
         self.assertEqual([segment.payload for _, segment in segments], [whole[:3000], b"single"])
         self.assertEqual(segments[0][0], (EPOCH + 2) * 10**9)  # stamped when its last fragment arrived
