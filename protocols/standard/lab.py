@@ -104,7 +104,7 @@ class SshLab(LabIntegration):
         if len(public) < 2:
             raise RuntimeError("ssh-keygen produced an unreadable host public key")
         known_hosts = context.secrets_dir / "known_hosts"
-        known_hosts.write_text(f"[{RECEIVER_ADDRESS}]:{context.port} {public[0]} {public[1]}\n",
+        known_hosts.write_text(f"[{context.address}]:{context.port} {public[0]} {public[1]}\n",
                                encoding="ascii")
         os.chmod(known_hosts, 0o600)
         return LabSecrets(settings={

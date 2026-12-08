@@ -76,6 +76,7 @@ from ftlbench.experiments.document import Experiment
 from ftlbench.experiments.network import run_trial
 from ftlbench.experiments.recorder import RunRecorder
 from ftlbench.experiments.spec import generate_workload
+from ftlbench.experiments.trial import LINK_FIELDS
 from ftlbench.reporting.statistics import succeeded
 
 # Lab tool versions, with the exact command producing them; protocol integrations
@@ -297,7 +298,7 @@ def _result_row(base, result, run_root, trial_dir):
         row["failure_phase"] = row.get("failure_phase") or "verify"
     row["delivered_bytes"] = row.get("delivered_bytes") if success else None
     row["goodput_Bps"] = row.get("goodput_Bps") if success else None
-    for key in lab_server.LINK_FIELDS:
+    for key in LINK_FIELDS:
         value = row.get(key)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             row[key] = None
@@ -313,7 +314,7 @@ def _failure_row(base, error):
     row = dict(base)
     row.update(status="error", verified=False, infrastructure_error=True, failure_phase="infrastructure",
                error=f"{type(error).__name__}: {error}"[:4096], delivered_bytes=None,
-               goodput_Bps=None, **dict.fromkeys(lab_server.LINK_FIELDS),
+               goodput_Bps=None, **dict.fromkeys(LINK_FIELDS),
                capture=None, receiver_capture=None, timeline=None, implementation=base["candidate"])
     return row
 

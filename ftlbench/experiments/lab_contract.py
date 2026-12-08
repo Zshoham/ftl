@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -27,9 +28,17 @@ import time
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from ftlbench import processes
+from ftlbench.experiments.types import FileEntry
 
 SENDER_ADDRESS = "10.0.0.1"
-RECEIVER_ADDRESS = "10.0.0.2"
+# Where the namespaces lab's receiver listens: fixed, never taken from the environment.
+LAB_ADDRESS = "10.0.0.2"
+# The name protocols import.  It is the lab address unless the local host's helper
+# processes (and what they exec) were started with this variable set, which only
+# the local host does; ``roles.python_environment`` strips it for everything else and
+# ``lab_server.resolve_tools`` refuses a namespaces trial that sees it.
+RECEIVER_ADDRESS_ENV = "FTLBENCH_LAB_RECEIVER_ADDRESS"
+RECEIVER_ADDRESS = os.environ.get(RECEIVER_ADDRESS_ENV, LAB_ADDRESS)
 LAB_USER = "lab"
 TERM_TIMEOUT = 5.0
 
@@ -88,6 +97,17 @@ class WorkerConfig:
         payload["arrival_s"] = tuple(payload["arrival_s"])
         return cls(**payload)
 
+    def file_entries(self) -> list[FileEntry]:
+        """The offered workload as ordered ``FileEntry`` values."""
+        return [FileEntry(entry["relative"], Path(entry["path"]), entry["size"], entry["sha256"])
+                for entry in self.files]
+
+    def scrub(self, text: str) -> str:
+        """``text`` with every declared secret replaced, for anything that reaches a log, result or error."""
+        for secret in self.redact:
+            text = text.replace(secret, "<redacted>")
+        return text
+
 
 class Receiver(Protocol):
     """A started receiver; ``start`` returns a one-line provenance detail."""
@@ -125,6 +145,8 @@ class PrepareContext:
 
     ``python_environment`` is the environment for helper Python processes: its
     ``PYTHONPATH`` reaches ftlbench and every loaded protocol module.
+    ``address`` is where the receiver will listen, for secrets that embed it
+    (a pinned SSH host key entry); the lab says it explicitly.
     """
 
     protocol: str
@@ -133,6 +155,7 @@ class PrepareContext:
     tools: Mapping[str, str]
     run: ToolRunner
     python_environment: Mapping[str, str]
+    address: str = LAB_ADDRESS
 
 
 @dataclass(frozen=True, slots=True)

@@ -69,10 +69,11 @@ import subprocess
 import tempfile
 import time
 
-from ftlbench import processes, registry
-from ftlbench.experiments import lab_server
+from ftlbench import processes
+from ftlbench.experiments import lab_server, roles
 from ftlbench.experiments.document import Candidate, Experiment
-from ftlbench.experiments.lab_contract import LabSecrets, PrepareContext, WorkerConfig
+from ftlbench.experiments.lab_contract import LAB_ADDRESS, LabSecrets, PrepareContext, WorkerConfig
+from ftlbench.experiments.trial import LINK_FIELDS
 from ftlbench.experiments.types import Files
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -115,7 +116,8 @@ def run_trial(experiment: Experiment, candidate: Candidate, source: Path, files:
             secrets_dir=secrets_dir,
             tools=tools,
             run=_tool_runner(trial),
-            python_environment=_python_environment(),
+            python_environment=roles.python_environment(_REPO_ROOT),
+            address=LAB_ADDRESS,
         ))
         config_path = secrets_dir / "lab-config.json"
         config = WorkerConfig(
@@ -170,23 +172,13 @@ def _tool_runner(trial: Path):
     return run
 
 
-def _python_environment() -> dict:
-    """Environment that keeps this checkout and path-loaded protocol modules importable for helper interpreters."""
-    environment = dict(os.environ)
-    existing = environment.get("PYTHONPATH", "")
-    environment["PYTHONPATH"] = os.pathsep.join(
-        part for part in (str(_REPO_ROOT), *registry.search_path(), existing) if part
-    )
-    return environment
-
-
 # --------------------------------------------------------------------------
 # lab worker
 
 
 def _run_worker(tools: dict, trial: Path, config_path: Path, timeout_s: float) -> dict:
     log_path = trial / "lab.log"
-    environment = _python_environment()
+    environment = roles.python_environment(_REPO_ROOT)
     environment["PYTHONUNBUFFERED"] = "1"
     arguments = [
         tools["unshare"],
@@ -276,7 +268,7 @@ def _outcome(trial: Path, returncode: int) -> dict:
     if not isinstance(result, dict) or result.get("status") not in ("ok", "error"):
         raise RuntimeError(f"the network lab reported an invalid trial result; {_log_tail(trial / 'lab.log')}")
     required = ("elapsed_s", "verified", "error", "delivered_bytes", "goodput_Bps",
-                *lab_server.LINK_FIELDS, "capture", "receiver_capture", "implementation")
+                *LINK_FIELDS, "capture", "receiver_capture", "implementation")
     missing = [key for key in required if key not in result]
     if missing:
         raise RuntimeError(f"the network lab result is missing {', '.join(missing)}")

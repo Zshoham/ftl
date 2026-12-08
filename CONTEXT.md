@@ -51,6 +51,9 @@ The managed environment `ftlbench run` builds for every trial: sender, link and 
 **Lab integration**:
 The protocol-specific part of the lab for one protocol family: receiver port, real receiver, per-trial secrets, adapter endpoint options, goodput decoder, provenance and caveats. Declared on the protocol's registry entry.
 
+**Lab host**:
+Where and how one trial's link, receiver and sender actually run, behind the trial lifecycle (`ftlbench/experiments/trial.py`), which owns ordering, failure phase, cleanup errors, verification, completion metrics and the deadline. The namespaces host is the Lab described above; the local host (`ftlbench/experiments/local_host.py`) runs the real receiver and adapter as processes on loopback with no shaping and no capture, so capture-derived metrics are absent, and needs no root.
+
 **Experiment**:
 A versioned plan for comparable trials: workload, network conditions, candidates, repetitions, timeout and analysis settings. Documents reference `schemas/experiment.schema.json`.
 
