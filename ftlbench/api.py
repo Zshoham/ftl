@@ -25,12 +25,12 @@ from ftlbench.processes import stop as stop_process
 from ftlbench.registry import Protocol
 from ftlbench.reporting.capture import Segment
 from ftlbench.reporting.goodput import Decoder, PayloadRange, TcpStreams
-from ftlbench.settings import NO_SETTINGS, Field, Settings, boolean, integer, number
+from ftlbench.settings import NO_SETTINGS, Field, Settings, boolean, integer, number, option
 
 __all__ = [
     "Decoder", "Field", "FileEntry", "FileQueue", "Files", "LAB_USER", "LabError", "LabIntegration", "LabSecrets", "Metric",
     "NO_SETTINGS", "Options", "PayloadRange", "PrepareContext", "Protocol", "RECEIVER_ADDRESS", "Receiver",
     "ReceiverContext", "SENDER_ADDRESS", "Segment", "SenderContext", "Settings", "SubprocessReceiver", "TERM_TIMEOUT",
-    "TcpStreams", "boolean", "integer", "number", "open_destination", "relative_parts", "stop_process",
+    "TcpStreams", "boolean", "integer", "number", "open_destination", "option", "relative_parts", "stop_process",
     "telemetry",
 ]

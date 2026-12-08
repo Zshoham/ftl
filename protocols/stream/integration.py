@@ -84,7 +84,8 @@ def upload(protocol: StreamProtocol, source: Path, files: Files, options: Option
     deadline = time.monotonic() + timeout
     if isinstance(files, FileQueue):
         deadline = min(deadline, files.deadline)
-    settings = protocol.options.from_mapping({key: options[key] for key in protocol.settings.fields if key in options})
+    settings = protocol.settings.resolve({key: options[key] for key in protocol.settings.fields if key in options},
+                                         f"{protocol.name} settings")
     key = wire.load_key(options["key_file"])
     remaining = deadline - time.monotonic()
     if remaining <= 0:

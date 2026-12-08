@@ -48,7 +48,7 @@ from dataclasses import dataclass
 import math
 import time
 
-from ftlbench.api import Settings, boolean, integer, number
+from ftlbench.api import integer, option
 from protocols.stream.transport import Reassembly, SenderRepair, StreamOptions, StreamProtocol, TransferError
 
 from . import wire
@@ -59,45 +59,25 @@ _PRIOR_LOST, _PRIOR_SENT = 0.1, 100.0
 _MIN_REPAIR_BATCH = 32
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RaptorQOptions(StreamOptions):
     """Sender-chosen session behavior; the receiver learns the layout and feedback period from SETUP."""
 
-    label = "raptorq"
+    # Bytes per symbol. The default fills one 1500-byte frame; larger symbols
+    # span IPv4 fragments and lose a symbol with any fragment.
+    symbol_bytes: int = option(integer(default=wire.FRAME_SYMBOL, minimum=wire.ALIGNMENT, maximum=wire.MAX_SYMBOL,
+                                       multiple_of=wire.ALIGNMENT))
+    # Source symbols per RaptorQ block (K).
+    max_block_symbols: int = option(integer(default=1024, minimum=1, maximum=wire.MAX_BLOCK_SYMBOLS))
+    # Stream bytes in flight beyond the receiver's decoded prefix; at least one block.
+    window_bytes: int = option(integer(default=64 * 1024 * 1024, minimum=1, maximum=1 << 40))
 
-    # Paced link bytes per second: every IPv4 fragment is charged with its IP and
-    # Ethernet headers (1500-byte MTU), as a shaped Ethernet link counts them.
-    rate_Bps: float = 1_000_000.0
-    # Bytes per symbol, a multiple of 8. The default fills one 1500-byte frame;
-    # larger symbols span IPv4 fragments and lose a symbol with any fragment.
-    symbol_bytes: int = wire.FRAME_SYMBOL
-    max_block_symbols: int = 1024         # source symbols per RaptorQ block (K)
-    window_bytes: int = 64 * 1024 * 1024  # stream bytes in flight beyond the receiver's decoded prefix
-    ack_interval_s: float = 0.1           # receiver report period while data flows
-    fsync: bool = False                   # fsync each file and its directory before publishing it
-
-    def validate(self):
-        if not wire.ALIGNMENT <= self.symbol_bytes <= wire.MAX_SYMBOL or self.symbol_bytes % wire.ALIGNMENT:
-            raise TransferError(f"symbol_bytes must be a multiple of {wire.ALIGNMENT} within "
-                                f"{wire.ALIGNMENT}..{wire.MAX_SYMBOL}")
-        if not 1 <= self.max_block_symbols <= wire.MAX_BLOCK_SYMBOLS:
-            raise TransferError(f"max_block_symbols must be within 1..{wire.MAX_BLOCK_SYMBOLS}")
+    def __post_init__(self):
         block_bytes = self.symbol_bytes * self.max_block_symbols
-        if block_bytes > wire.MAX_BLOCK_BYTES:
-            raise TransferError(f"symbol_bytes * max_block_symbols must not exceed {wire.MAX_BLOCK_BYTES}")
-        if not block_bytes <= self.window_bytes <= 1 << 40:
-            raise TransferError("window_bytes must be within one block (symbol_bytes * max_block_symbols)..2**40")
-
-
-_DEFAULTS = RaptorQOptions()
-SETTINGS = Settings("raptorq-options", "RaptorQ protocol options", {
-    "rate_Bps": number(default=_DEFAULTS.rate_Bps, exclusive_minimum=0),
-    "symbol_bytes": integer(default=_DEFAULTS.symbol_bytes, minimum=wire.ALIGNMENT, maximum=wire.MAX_SYMBOL),
-    "max_block_symbols": integer(default=_DEFAULTS.max_block_symbols, minimum=1, maximum=wire.MAX_BLOCK_SYMBOLS),
-    "window_bytes": integer(default=_DEFAULTS.window_bytes, minimum=1, maximum=1 << 40),
-    "ack_interval_s": number(default=_DEFAULTS.ack_interval_s, minimum=0.001, maximum=60),
-    "fsync": boolean(default=_DEFAULTS.fsync),
-})
+        if block_bytes > wire.MAX_BLOCK_BYTES:  # sub-blocking would break the systematic stream mapping
+            raise ValueError(f"symbol_bytes * max_block_symbols must not exceed {wire.MAX_BLOCK_BYTES}")
+        if self.window_bytes < block_bytes:
+            raise ValueError("window_bytes must be at least one block (symbol_bytes * max_block_symbols)")
 
 
 def required_symbols(needed: int, loss: float, margin: float = 0.0) -> int:
@@ -632,7 +612,6 @@ RAPTORQ = StreamProtocol(
     port=9200,
     framing=wire.FRAMING,
     options=RaptorQOptions,
-    settings=SETTINGS,
     sender=RaptorQSender,
     reassembly=RaptorQReassembly,
     decoder=wire.CapturedFiles,
@@ -644,4 +623,4 @@ RAPTORQ = StreamProtocol(
     python_modules=(("raptorq", "the RaptorQ (RFC 6330) codec of both endpoints"),),
 )
 
-__all__ = ["LinkEstimate", "RAPTORQ", "RaptorQOptions", "RaptorQReassembly", "RaptorQSender", "SETTINGS", "required_symbols"]
+__all__ = ["LinkEstimate", "RAPTORQ", "RaptorQOptions", "RaptorQReassembly", "RaptorQSender", "required_symbols"]

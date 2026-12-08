@@ -30,7 +30,7 @@ import argparse
 from abc import ABC, abstractmethod
 from bisect import bisect_right
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field
 import json
 import math
 import os
@@ -42,7 +42,7 @@ import sys
 import time
 from typing import Any
 
-from ftlbench.api import Decoder, FileQueue, Settings
+from ftlbench.api import Decoder, FileQueue, Settings, boolean, number, option
 
 from . import wire
 
@@ -55,36 +55,23 @@ class TransferError(Exception):
     pass
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
 class StreamOptions:
     """Sender-chosen behavior every stream protocol has; the receiver learns the feedback settings from SETUP.
 
     A protocol's options are a frozen dataclass subclass that adds its own
-    fields (its datagram unit and window) to ``rate_Bps``, ``ack_interval_s``
-    and ``fsync`` and checks them in ``validate``; ``label`` names it in errors.
+    fields (its datagram unit and window), each declared with ``option``, and
+    refuses inconsistent combinations by raising ``ValueError`` from
+    ``__post_init__``. ``StreamProtocol.settings`` is derived from it.
     """
 
-    __slots__ = ()
-    label = "stream"
-    rate_Bps: float
-    ack_interval_s: float
-    fsync: bool
-
-    @classmethod
-    def from_mapping(cls, mapping):
-        known = {item.name for item in fields(cls)}
-        unknown = set(mapping) - known
-        if unknown:
-            raise TransferError(f"unknown {cls.label} options: {', '.join(sorted(unknown))}")
-        options = cls(**{key: mapping[key] for key in known if key in mapping})
-        if not (math.isfinite(options.rate_Bps) and options.rate_Bps > 0):
-            raise TransferError("rate_Bps must be finite and positive")
-        if not 0.001 <= options.ack_interval_s <= 60:
-            raise TransferError("ack_interval_s must be within 0.001..60")
-        options.validate()
-        return options
-
-    def validate(self) -> None:
-        """Raise ``TransferError`` for protocol-specific fields that are out of range."""
+    # Paced link bytes per second: every IPv4 fragment is charged with its IP and
+    # Ethernet headers (1500-byte MTU), as a shaped Ethernet link counts them.
+    rate_Bps: float = option(number(default=1_000_000.0, exclusive_minimum=0))
+    # Receiver report period while data flows.
+    ack_interval_s: float = option(number(default=0.1, minimum=0.001, maximum=60))
+    # fsync each file and its directory before publishing it.
+    fsync: bool = option(boolean(default=False))
 
     @property
     def ack_ms(self) -> int:
@@ -300,6 +287,8 @@ class StreamProtocol:
     ``name`` is the registry name and also stems the key file, its lab setting
     and the staging directory; ``module`` is what ``python -m`` runs for its
     command line. ``decoder`` makes a fresh goodput decoder per trial.
+    ``settings`` are derived from ``options``, the protocol's only declaration
+    of what a candidate may tune.
     """
 
     name: str
@@ -309,17 +298,17 @@ class StreamProtocol:
     port: int
     framing: wire.Framing
     options: type[StreamOptions]
-    settings: Settings
     sender: Callable[[Any, Outbound], SenderRepair]
     reassembly: Callable[["Session"], Reassembly]
     decoder: Callable[[], Decoder]
     description: str = ""
     caveats: tuple[str, ...] = ()
     python_modules: tuple[tuple[str, str], ...] = ()
+    settings: Settings = field(init=False)
 
     def __post_init__(self):
-        if set(self.settings.fields) != {item.name for item in fields(self.options)}:
-            raise ValueError(f"{self.name}: settings and options declare different fields")
+        settings = Settings.of(self.options, f"{self.name}-options", f"{self.title} protocol options")
+        object.__setattr__(self, "settings", settings)
 
     @property
     def staging_dir_name(self) -> str:
@@ -776,14 +765,13 @@ def main(protocol: StreamProtocol, argv=None):
     send_command.add_argument("--to", required=True)
     send_command.add_argument("--key-file", required=True, type=Path)
     send_command.add_argument("--timeout", type=float, default=3600.0)
-    defaults = protocol.options()
-    for item in fields(protocol.options):
-        flag = "--" + item.name.replace("_", "-")
-        if item.type in (bool, "bool"):
+    for name, spec in protocol.settings.fields.items():
+        flag = "--" + name.replace("_", "-")
+        if spec.type == "boolean":
             send_command.add_argument(flag, action="store_true")
         else:
-            kind = int if item.type in (int, "int") else float
-            send_command.add_argument(flag, dest=item.name, type=kind, default=getattr(defaults, item.name))
+            kind = int if spec.type == "integer" else float
+            send_command.add_argument(flag, dest=name, type=kind, default=spec.default)
     send_command.add_argument("paths", nargs="+")
     args = parser.parse_args(argv)
     try:
@@ -802,8 +790,8 @@ def main(protocol: StreamProtocol, argv=None):
             finally:
                 receiver.close()
         else:
-            options = protocol.options.from_mapping({item.name: getattr(args, item.name)
-                                                     for item in fields(protocol.options)})
+            options = protocol.settings.resolve({name: getattr(args, name) for name in protocol.settings.fields},
+                                                "options")
             result = send(protocol, args.to, wire.load_key(args.key_file), list(walk_sources(args.paths)),
                           options, args.timeout)
             print(json.dumps(result, sort_keys=True), flush=True)

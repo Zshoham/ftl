@@ -53,8 +53,10 @@ class ProtocolContractTests(unittest.TestCase):
                 continue
             seen.add(settings.name)
             with self.subTest(settings=settings.name):
-                for key, spec in settings.fields.items():
-                    spec.check(spec.default, key)
+                settings.validate({}, "settings")  # the defaults are also consistent together
+                if settings.options is not None:
+                    explicit = {key: spec.default for key, spec in settings.fields.items()}
+                    self.assertEqual(settings.resolve({}), settings.resolve(explicit))
                 with self.assertRaises(ValueError):
                     settings.validate({"not_a_setting": 1}, "settings")
 

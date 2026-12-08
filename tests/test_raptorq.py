@@ -7,7 +7,7 @@ import unittest
 
 from protocols.raptorq import wire
 from protocols.raptorq.repair import RAPTORQ, LinkEstimate, RaptorQOptions, RaptorQSender, required_symbols
-from protocols.stream.transport import Outbound, SourceStream, TransferError, send
+from protocols.stream.transport import Outbound, SourceStream, send
 from tests.stream_cases import KEY, Served, StreamTransportCases, entries, proxy, tree
 from tests.test_goodput import EPOCH, delivery, udp
 
@@ -43,15 +43,15 @@ class RaptorQLayoutTests(unittest.TestCase):
         self.assertEqual([block.length for block in blocks], [400, 400, 207])
         self.assertEqual(wire.partition(0, 100, 4), [])
 
-    def test_options_reject_misaligned_symbols_and_oversized_blocks(self):
-        with self.assertRaises(TransferError):
-            RaptorQOptions.from_mapping({"rate": 1})
-        with self.assertRaises(TransferError):
-            RaptorQOptions.from_mapping({"symbol_bytes": 1433})
-        with self.assertRaises(TransferError):  # sub-blocking would break the systematic stream mapping
-            RaptorQOptions.from_mapping({"symbol_bytes": 11792, "max_block_symbols": 1024})
-        with self.assertRaises(TransferError):
-            RaptorQOptions.from_mapping({"max_block_symbols": 1024, "window_bytes": 1024})
+    def test_settings_validator_rejects_misaligned_symbols_and_oversized_blocks(self):
+        for bad in (
+            {"rate": 1},
+            {"symbol_bytes": 1433},
+            {"symbol_bytes": 11792, "max_block_symbols": 1024},  # sub-blocking would break the stream mapping
+            {"max_block_symbols": 1024, "window_bytes": 1024},
+        ):
+            with self.subTest(settings=bad), self.assertRaises(ValueError):
+                RAPTORQ.settings.validate(bad, "settings")
         # The default symbol is the largest aligned one that fits a 1500-byte frame.
         self.assertLessEqual(wire.link_bytes(wire.FRAME_SYMBOL + wire.DATA_OVERHEAD), 1514)
         self.assertGreater(wire.link_bytes(wire.FRAME_SYMBOL + wire.ALIGNMENT + wire.DATA_OVERHEAD), 1514)

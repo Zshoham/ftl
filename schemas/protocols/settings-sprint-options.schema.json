@@ -9,6 +9,16 @@
       "exclusiveMinimum": 0,
       "default": 1000000.0
     },
+    "ack_interval_s": {
+      "type": "number",
+      "minimum": 0.001,
+      "maximum": 60,
+      "default": 0.1
+    },
+    "fsync": {
+      "type": "boolean",
+      "default": false
+    },
     "payload_bytes": {
       "type": "integer",
       "minimum": 1,
@@ -20,16 +30,6 @@
       "minimum": 1,
       "maximum": 1099511627776,
       "default": 67108864
-    },
-    "ack_interval_s": {
-      "type": "number",
-      "minimum": 0.001,
-      "maximum": 60,
-      "default": 0.1
-    },
-    "fsync": {
-      "type": "boolean",
-      "default": false
     }
   }
 }

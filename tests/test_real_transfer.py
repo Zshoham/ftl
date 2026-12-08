@@ -159,6 +159,20 @@ class RealTransferTests(unittest.TestCase):
                 self.assertEqual(accepted.returncode, 0, accepted.stderr)
                 self.assertEqual((root / "out/document").read_bytes(), b"requires admission")
 
+    def test_stop_and_wait_sender_rejects_an_oversized_window_before_forcing_one_packet(self):
+        # Stop-and-wait always runs a one-packet window, but a configured window above the UDP limit is still an
+        # invalid setting, as it is in an experiment, so the sender refuses it before contacting anyone.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.setup_files(root)
+            (root / "input/document").write_bytes(b"never sent")
+            (root / "oversized.json").write_text(json.dumps({"window_packets": 65537}))
+            args = self.sender_args(root, "127.0.0.1:9", "--config", str(root / "oversized.json"),
+                                    "--mode", "stop-and-wait", "--timeout", "2")
+            result = subprocess.run([sys.executable, *args], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("protocol_options.window_packets must be <= 65536", result.stderr)
+
     def test_wrong_shared_key_cannot_publish_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

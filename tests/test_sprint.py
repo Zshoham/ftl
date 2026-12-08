@@ -7,7 +7,7 @@ import unittest
 from ftlbench.api import FileQueue
 from protocols.sprint import wire
 from protocols.sprint.repair import SPRINT, SprintOptions, SprintSender
-from protocols.stream.transport import Outbound, SourceStream, TransferError
+from protocols.stream.transport import Outbound, SourceStream
 from tests.stream_cases import KEY, StreamTransportCases
 
 
@@ -65,11 +65,12 @@ class SprintOptionTests(unittest.TestCase):
         self.assertEqual(wire.link_bytes(8 * 1480 - 8), 8 * 1514)          # the default: eight full fragments
         self.assertEqual(wire.link_bytes(1473), 1481 + 2 * 34)            # one byte spills into a second frame
 
-    def test_options_reject_unknown_keys_and_impossible_windows(self):
-        with self.assertRaises(TransferError):
-            SprintOptions.from_mapping({"rate": 1})
-        with self.assertRaises(TransferError):
-            SprintOptions.from_mapping({"payload_bytes": 2000, "window_bytes": 1000})
+    def test_settings_validator_rejects_unknown_keys_and_impossible_windows(self):
+        for bad in ({"rate": 1}, {"payload_bytes": 2000, "window_bytes": 1000},
+                    {"rate_Bps": 10 ** 400}, {"window_bytes": 10 ** 400}):
+            with self.subTest(settings=bad), self.assertRaises(ValueError):
+                SPRINT.settings.validate(bad, "settings")
+        self.assertEqual(SPRINT.settings.resolve({"payload_bytes": 1437}), SprintOptions(payload_bytes=1437))
 
 
 if __name__ == "__main__":

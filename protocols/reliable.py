@@ -20,15 +20,16 @@ large a value needs a correspondingly long drain after tail loss or an outage.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import heapq
-import math
 from types import MappingProxyType
 from typing import Any
 
+from ftlbench.api import Settings, integer, number, option
+
 __all__ = [
-    "AckFrame", "BatchAck", "BatchedSelectiveRepeat", "DEFAULT_OPTIONS", "DataFrame", "File", "MODES",
-    "Packet", "ProtocolOptions", "SelectiveRepeat", "StopAndWait",
+    "AckFrame", "BatchAck", "BatchedSelectiveRepeat", "DataFrame", "File", "MODES",
+    "Packet", "ProtocolOptions", "SETTINGS", "SelectiveRepeat", "StopAndWait",
 ]
 
 _DATA_HEADER_BYTES = 40
@@ -37,17 +38,10 @@ _BATCH_BASE_BYTES = 24
 _BATCH_RANGE_BYTES = 16
 _EPSILON = 1e-12
 
-DEFAULT_OPTIONS = MappingProxyType({
-    "send_rate_Bps": 3_800_000,
-    "feedback_rate_Bps": 4_000,
-    "payload_bytes": 1024,
-    "window_packets": 65_536,
-    "retry_timeout_s": 10.0,
-    "ack_interval_s": 0.5,
-    "ack_max_ranges": 64,
-})
-_INTEGER_OPTIONS = frozenset(("payload_bytes", "window_packets", "ack_max_ranges"))
-_FLOAT_OPTIONS = frozenset(("send_rate_Bps", "feedback_rate_Bps", "retry_timeout_s", "ack_interval_s"))
+# Largest values one BSR UDP datagram and one feedback frame can carry.
+_MAX_PAYLOAD_BYTES = 1200
+_MAX_ACK_RANGES = 64
+_MAX_WINDOW_PACKETS = 65_536
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,45 +57,30 @@ class Packet:
     category: str = "data"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ProtocolOptions:
-    send_rate_Bps: float
-    feedback_rate_Bps: float
-    payload_bytes: int
-    window_packets: int
-    retry_timeout_s: float
-    ack_interval_s: float
-    ack_max_ranges: int
+    """Candidate-tunable options of the reliable datagram transports; ``SETTINGS`` is derived from them."""
+
+    send_rate_Bps: float = option(number(default=3_800_000, exclusive_minimum=0))
+    feedback_rate_Bps: float = option(number(default=4_000, exclusive_minimum=0))
+    payload_bytes: int = option(integer(default=1024, minimum=1, maximum=_MAX_PAYLOAD_BYTES))
+    window_packets: int = option(integer(default=65_536, minimum=1, maximum=_MAX_WINDOW_PACKETS))
+    retry_timeout_s: float = option(number(default=10.0, exclusive_minimum=0))
+    ack_interval_s: float = option(number(default=0.5, exclusive_minimum=0))
+    ack_max_ranges: int = option(integer(default=64, minimum=1, maximum=_MAX_ACK_RANGES))
 
     @classmethod
     def from_mapping(cls, supplied: Any, *, stop_and_wait: bool = False) -> "ProtocolOptions":
-        if not hasattr(supplied, "items"):
-            raise TypeError("protocol_options must be a mapping")
-        unknown = set(supplied) - set(DEFAULT_OPTIONS)
-        if unknown:
-            raise ValueError("unknown protocol option(s): " + ", ".join(sorted(map(str, unknown))))
-        values = dict(DEFAULT_OPTIONS)
-        values.update(supplied)
-        for key in _INTEGER_OPTIONS:
-            value = values[key]
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                raise ValueError(f"{key} must be a positive integer")
-        for key in _FLOAT_OPTIONS:
-            value = values[key]
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{key} must be finite and positive")
-            values[key] = float(value)
-        if stop_and_wait:
-            values["window_packets"] = 1
-        return cls(
-            send_rate_Bps=values["send_rate_Bps"],
-            feedback_rate_Bps=values["feedback_rate_Bps"],
-            payload_bytes=int(values["payload_bytes"]),
-            window_packets=int(values["window_packets"]),
-            retry_timeout_s=values["retry_timeout_s"],
-            ack_interval_s=values["ack_interval_s"],
-            ack_max_ranges=int(values["ack_max_ranges"]),
-        )
+        """Resolve ``supplied`` settings; stop-and-wait always runs a one-packet window.
+
+        Every supplied value is validated before stop-and-wait replaces ``window_packets``, so an
+        out-of-range window (above 65536) is rejected there too, as it is for an experiment candidate.
+        """
+        options = SETTINGS.resolve(supplied, "protocol_options")
+        return replace(options, window_packets=1) if stop_and_wait else options
+
+
+SETTINGS = Settings.of(ProtocolOptions, "reliable-options", "Reliable datagram protocol options")
 
 
 @dataclass(frozen=True, slots=True)

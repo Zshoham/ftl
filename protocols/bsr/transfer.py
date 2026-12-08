@@ -49,9 +49,6 @@ from protocols.reliable import (
 )
 from . import wire
 
-# Largest values one UDP datagram and one feedback frame can carry.
-UDP_LIMITS = {"payload_bytes": 1200, "ack_max_ranges": 64, "window_packets": 65536}
-
 
 class TransferError(Exception):
     pass
@@ -91,12 +88,7 @@ def _options(mapping, mode="bsr"):
     schema = supplied.pop("$schema", None)
     if schema is not None and (not isinstance(schema, str) or not schema):
         raise TransferError("$schema must be a nonempty string")
-    options = asdict(ProtocolOptions.from_mapping(
-        supplied, stop_and_wait=mode == "stop-and-wait"
-    ))
-    if any(options[key] > limit for key, limit in UDP_LIMITS.items()):
-        raise TransferError("UDP limits: " + ", ".join(f"{key}<={limit}" for key, limit in UDP_LIMITS.items()))
-    return options
+    return asdict(ProtocolOptions.from_mapping(supplied, stop_and_wait=mode == "stop-and-wait"))
 
 
 def _session_key(key, session, challenge):

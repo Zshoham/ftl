@@ -1,7 +1,6 @@
 """Run the reliable datagram transport through the real-transfer experiment contract."""
 
 from argparse import Namespace
-from dataclasses import fields as dataclass_fields
 import json
 import os
 from pathlib import Path
@@ -10,25 +9,9 @@ import sys
 import tempfile
 import time
 
-from ftlbench.api import FileQueue, Files, Options, Settings, integer, number, open_destination, telemetry
+from ftlbench.api import FileQueue, Files, Options, open_destination, telemetry
 from protocols.bsr.storage import STREAM_OVERHEAD_BYTES
-from protocols.bsr.transfer import UDP_LIMITS, _Sender
-from protocols.reliable import DEFAULT_OPTIONS, ProtocolOptions
-
-
-def _option_fields():
-    kinds = {item.name: item.type for item in dataclass_fields(ProtocolOptions)}
-    fields = {}
-    for key, default in DEFAULT_OPTIONS.items():
-        if kinds[key] in (int, "int"):
-            fields[key] = integer(default=default, minimum=1, maximum=UDP_LIMITS.get(key))
-        else:
-            fields[key] = number(default=default, exclusive_minimum=0)
-    return fields
-
-
-# Candidate-tunable options of the reliable datagram transports.
-OPTION_SETTINGS = Settings("reliable-options", "Reliable datagram protocol options", _option_fields())
+from protocols.bsr.transfer import _Sender
 
 # Sender-reported counters surfaced as ``proto.*`` result fields.
 TELEMETRY = (

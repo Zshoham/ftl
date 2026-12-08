@@ -38,45 +38,27 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 
-from ftlbench.api import Settings, boolean, integer, number
+from ftlbench.api import integer, option
 from protocols.stream.transport import Reassembly, SenderRepair, StreamOptions, StreamProtocol, TransferError
 
 from . import wire
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SprintOptions(StreamOptions):
     """Sender-chosen session behavior; the receiver learns the feedback settings from SETUP."""
 
-    label = "sprint"
-
-    # Paced link bytes per second: every IPv4 fragment is charged with its IP and
-    # Ethernet headers (1500-byte MTU), as a shaped Ethernet link counts them.
-    rate_Bps: float = 1_000_000.0
     # Stream bytes per datagram. 1437 fills one 1500-byte frame; the default fills
     # exactly eight IPv4 fragments (8 * 1480 - 8 - 35), which saves ~2.5% of
     # per-frame overhead but loses a whole datagram with any one fragment.
     # Use 1437 on lossy links or paths that drop fragments.
-    payload_bytes: int = 11797
-    window_bytes: int = 64 * 1024 * 1024  # stream bytes in flight beyond the receiver's cumulative point
-    ack_interval_s: float = 0.1           # receiver report period while data flows
-    fsync: bool = False                   # fsync each file and its directory before publishing it
+    payload_bytes: int = option(integer(default=11797, minimum=1, maximum=wire.MAX_PAYLOAD))
+    # Stream bytes in flight beyond the receiver's cumulative point; at least one datagram.
+    window_bytes: int = option(integer(default=64 * 1024 * 1024, minimum=1, maximum=1 << 40))
 
-    def validate(self):
-        if not 1 <= self.payload_bytes <= wire.MAX_PAYLOAD:
-            raise TransferError(f"payload_bytes must be within 1..{wire.MAX_PAYLOAD}")
-        if not self.payload_bytes <= self.window_bytes <= 1 << 40:
-            raise TransferError("window_bytes must be within payload_bytes..2**40")
-
-
-_DEFAULTS = SprintOptions()
-SETTINGS = Settings("sprint-options", "Sprint protocol options", {
-    "rate_Bps": number(default=_DEFAULTS.rate_Bps, exclusive_minimum=0),
-    "payload_bytes": integer(default=_DEFAULTS.payload_bytes, minimum=1, maximum=wire.MAX_PAYLOAD),
-    "window_bytes": integer(default=_DEFAULTS.window_bytes, minimum=1, maximum=1 << 40),
-    "ack_interval_s": number(default=_DEFAULTS.ack_interval_s, minimum=0.001, maximum=60),
-    "fsync": boolean(default=_DEFAULTS.fsync),
-})
+    def __post_init__(self):
+        if self.window_bytes < self.payload_bytes:
+            raise ValueError("window_bytes must be at least payload_bytes")
 
 
 class SprintSender(SenderRepair):
@@ -266,11 +248,10 @@ SPRINT = StreamProtocol(
     port=9100,
     framing=wire.FRAMING,
     options=SprintOptions,
-    settings=SETTINGS,
     sender=SprintSender,
     reassembly=SprintReassembly,
     decoder=wire.CapturedFiles,
     description=__doc__,
 )
 
-__all__ = ["SETTINGS", "SPRINT", "SprintOptions", "SprintReassembly", "SprintSender"]
+__all__ = ["SPRINT", "SprintOptions", "SprintReassembly", "SprintSender"]

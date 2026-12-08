@@ -84,17 +84,27 @@ References: `protocols/standard/net.py` (in-process HTTP/FTP), `protocols/standa
 
 ## 3. Settings
 
-One declaration drives runtime validation and the generated JSON Schema:
+One declaration drives experiment validation, the options value the adapter runs with, and the generated JSON Schema. Declare the options as a frozen dataclass whose every field is an `option`, and derive the `Settings` from it:
 
 ```python
-EXAMPLE_OPTIONS = Settings("example-options", "Example protocol options", {
-    "chunk_bytes": integer(default=4096, minimum=1, maximum=65536),
-    "pace_Bps": number(default=1e6, exclusive_minimum=0),
-    "fsync": boolean(default=False),
-})
+from dataclasses import dataclass
+from ftlbench.api import Settings, boolean, integer, number, option
+
+@dataclass(frozen=True, slots=True)
+class ExampleOptions:
+    chunk_bytes: int = option(integer(default=4096, minimum=1, maximum=65536))
+    pace_Bps: float = option(number(default=1e6, exclusive_minimum=0))
+    window_bytes: int = option(integer(default=1 << 20, minimum=1))
+    fsync: bool = option(boolean(default=False))
+
+    def __post_init__(self):  # rules across fields, which JSON Schema cannot express
+        if self.window_bytes < self.chunk_bytes:
+            raise ValueError("window_bytes must be at least chunk_bytes")
+
+EXAMPLE_OPTIONS = Settings.of(ExampleOptions, "example-options", "Example protocol options")
 ```
 
-Settings reach the lab integration as `SenderContext.options`. Unknown keys, wrong types and out-of-range values are rejected before any output exists. `ftlbench schema --root DIR --module my_protocol` writes the settings and candidate schemas for your module's protocols, for editor validation of your own experiments.
+Unknown keys, wrong types, out-of-range values and combinations `__post_init__` refuses are rejected when the experiment loads, before any output exists. The candidate records only the settings the experiment supplied; they reach the lab integration as `SenderContext.options`, and the adapter turns them into the options value with `EXAMPLE_OPTIONS.resolve(supplied)`, where every omitted field takes its default and `number` fields are floats. `ftlbench schema --root DIR --module my_protocol` writes the settings and candidate schemas for your module's protocols, for editor validation of your own experiments.
 
 ## 4. Lab integration
 

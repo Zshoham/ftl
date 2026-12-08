@@ -135,6 +135,16 @@ class ExperimentSpecTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_experiment(path)
 
+    def test_impossible_candidate_settings_are_refused_when_the_experiment_loads(self):
+        for protocol, settings in (
+            ("sprint", {"payload_bytes": 2000, "window_bytes": 1000}),
+            ("raptorq", {"max_block_symbols": 1024, "window_bytes": 1024}),
+            ("stop-and-wait", {"window_packets": 65537}),  # rejected although stop-and-wait runs a window of 1
+        ):
+            spec = {**self.spec(), "candidates": [{"name": "c", "protocol": protocol, "settings": settings}]}
+            with self.subTest(protocol=protocol), self.assertRaisesRegex(ValueError, "candidate c settings"):
+                resolve_experiment(spec)
+
     def test_invalid_numeric_conditions_are_rejected_before_generating_files(self):
         for field, value in (("rate_Bps", 0), ("latency_ms", -1),
                              ("loss_percent", 101), ("queue_packets", True)):
