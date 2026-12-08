@@ -104,7 +104,7 @@ class ExampleOptions:
 EXAMPLE_OPTIONS = Settings.of(ExampleOptions, "example-options", "Example protocol options")
 ```
 
-Unknown keys, wrong types, out-of-range values and combinations `__post_init__` refuses are rejected when the experiment loads, before any output exists. The candidate records only the settings the experiment supplied; they reach the lab integration as `SenderContext.options`, and the adapter turns them into the options value with `EXAMPLE_OPTIONS.resolve(supplied)`, where every omitted field takes its default and `number` fields are floats. `ftlbench schema --root DIR --module my_protocol` writes the settings and candidate schemas for your module's protocols, for editor validation of your own experiments.
+Unknown keys, wrong types, out-of-range values and combinations `__post_init__` refuses are rejected when the experiment loads, before any output exists; a `number` is checked both as supplied and as the float the adapter will receive, so an integer that would round onto or past a bound is refused. The candidate records only the settings the experiment supplied, exactly as written; they reach the lab integration as `SenderContext.options`, and the adapter turns them into the options value with `EXAMPLE_OPTIONS.resolve(supplied)`, where every omitted field takes its default and `number` fields are floats. `ftlbench schema --root DIR --module my_protocol` writes the experiment schema plus the settings and candidate schemas for your module's protocols, for editor validation of your own experiments.
 
 ## 4. Lab integration
 

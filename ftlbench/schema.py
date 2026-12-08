@@ -1,11 +1,12 @@
-"""Generate the protocol-dependent JSON Schemas from registered protocols.
+"""Generate the checked-in JSON Schemas from their runtime declarations.
 
-``schemas/protocols/`` is derived from the protocols of the chosen modules
-(default: every discoverable one): each settings object, and the candidate
-schema that applies it by protocol name. Candidates naming other protocols are
-accepted with unconstrained settings, since any module may add protocols;
-runtime validation is authoritative. ``ftlbench schema --check`` fails when the
-checked-in files drift.
+``schemas/experiment.schema.json`` renders the experiment declarations of
+:mod:`ftlbench.experiments.document`. ``schemas/protocols/`` is derived from
+the protocols of the chosen modules (default: every discoverable one): each
+settings object, and the candidate schema that applies it by protocol name.
+Candidates naming other protocols are accepted with unconstrained settings,
+since any module may add protocols; runtime validation is authoritative.
+``ftlbench schema --check`` fails when the checked-in files drift.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import sys
 from typing import Any, Sequence
 
 from ftlbench import registry
+from ftlbench.experiments import document as experiment
 from ftlbench.settings import Settings
 
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
@@ -61,7 +63,11 @@ def _selected(modules: Sequence[str] | None) -> list[registry.Protocol]:
 def documents(modules: Sequence[str] | None = None) -> dict[str, dict[str, Any]]:
     """Every generated schema, keyed by its path relative to ``schemas/``."""
     entries = [(item, item.settings) for item in _selected(modules)]
-    result: dict[str, dict[str, Any]] = {}
+    result: dict[str, dict[str, Any]] = {
+        "experiment.schema.json": {
+            "$schema": DRAFT, **experiment.json_schema(f"{_GENERATED_DIRECTORY}/candidate.schema.json"),
+        },
+    }
     for _, settings in entries:
         document = {"$schema": DRAFT, "title": settings.title, **settings.json_schema()}
         path = f"{_GENERATED_DIRECTORY}/{_settings_file(settings)}"

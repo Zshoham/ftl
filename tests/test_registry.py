@@ -8,10 +8,11 @@ import unittest
 import uuid
 
 from ftlbench import registry
+from ftlbench.api import Settings, integer, number
 from ftlbench.experiments.document import load_experiment, resolve_experiment
 
 PLUGIN = '''
-from ftlbench.api import LabIntegration, Protocol, Settings, integer
+from ftlbench.api import LabIntegration, Protocol, Settings, integer, number
 
 
 class Lab(LabIntegration):
@@ -27,7 +28,10 @@ def upload(source, files, options, timeout):
 
 PROTOCOLS = (
     Protocol({name!r}, upload, Lab(),
-             settings=Settings({name!r} + "-options", "Test options", {{"chunk": integer(default=1, minimum=1)}})),
+             settings=Settings({name!r} + "-options", "Test options", {{
+                 "chunk": integer(default=1, minimum=1),
+                 "pace": number(exclusive_maximum=2 ** 54),  # optional, without a default
+             }})),
 )
 '''
 
@@ -66,6 +70,34 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unknown setting"):
                 resolve_experiment(experiment(name) | {"candidates": [
                     {"name": "c", "protocol": name, "settings": {"typo": 1}}]})
+
+    def test_plugin_settings_keep_omissions_and_reject_values_rounding_onto_a_bound(self):
+        name = f"proto-{uuid.uuid4().hex[:8]}"
+        with tempfile.TemporaryDirectory() as directory:
+            module, _ = plugin(Path(directory), name)
+            resolved = resolve_experiment(experiment(name, protocols=[f"{directory}/{module}.py"]))
+        settings = registry.protocol(name).settings
+        # The candidate records what was supplied; the adapter's value adds defaults but invents no "pace".
+        self.assertEqual(resolved.candidates[0].settings, {"chunk": 4})
+        self.assertEqual(settings.resolve(resolved.candidates[0].settings), {"chunk": 4})
+        self.assertEqual(settings.resolve({}), {"chunk": 1})
+        self.assertEqual(settings.resolve({"pace": 2 ** 53}), {"chunk": 1, "pace": float(2 ** 53)})
+        # 2**54 - 1 is below the exclusive maximum, but the adapter's float would be exactly 2**54.
+        with self.assertRaisesRegex(ValueError, r"candidate c settings\.pace as a float must be <"):
+            resolve_experiment(experiment(name) | {"candidates": [
+                {"name": "c", "protocol": name, "settings": {"pace": 2 ** 54 - 1}}]})
+        with self.assertRaisesRegex(ValueError, "as a float"):
+            settings.resolve({"pace": 2 ** 54 - 1})
+        # A value that rounds but stays in range is recorded exactly; only the adapter sees the float.
+        exact = resolve_experiment(experiment(name) | {"candidates": [
+            {"name": "c", "protocol": name, "settings": {"pace": 2 ** 53 + 1}}]})
+        self.assertEqual(exact.document["candidates"][0]["settings"], {"pace": 2 ** 53 + 1})
+
+    def test_a_settings_default_must_satisfy_its_own_field(self):
+        with self.assertRaisesRegex(ValueError, "bad.chunk default must be >= 1"):
+            Settings("bad", "Bad", {"chunk": integer(default=0, minimum=1)})
+        with self.assertRaisesRegex(ValueError, "bad.pace default as a float"):
+            Settings("bad", "Bad", {"pace": number(default=2 ** 54 - 1, exclusive_maximum=2 ** 54)})
 
     def test_two_modules_cannot_define_the_same_protocol_name(self):
         name = f"proto-{uuid.uuid4().hex[:8]}"

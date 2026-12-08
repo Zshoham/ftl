@@ -23,7 +23,7 @@ _OPTION = "ftlbench.setting"
 
 @dataclass(frozen=True, slots=True)
 class Field:
-    """One numeric or boolean setting."""
+    """One numeric or boolean setting; ``description`` only documents it in the schema."""
 
     type: str
     default: Any = None
@@ -31,6 +31,8 @@ class Field:
     exclusive_minimum: float | None = None
     maximum: float | None = None
     multiple_of: int | None = None
+    exclusive_maximum: float | None = None
+    description: str | None = None
 
     def check(self, value: Any, where: str) -> None:
         if self.type == "boolean":
@@ -56,30 +58,35 @@ class Field:
             raise ValueError(f"{where} must be > {self.exclusive_minimum:g}")
         if self.maximum is not None and value > self.maximum:
             raise ValueError(f"{where} must be <= {self.maximum:g}")
+        if self.exclusive_maximum is not None and value >= self.exclusive_maximum:
+            raise ValueError(f"{where} must be < {self.exclusive_maximum:g}")
         if self.multiple_of is not None and value % self.multiple_of:
             raise ValueError(f"{where} must be a multiple of {self.multiple_of}")
 
     def schema(self) -> dict[str, Any]:
         result: dict[str, Any] = {"type": self.type}
         for key, value in (("minimum", self.minimum), ("exclusiveMinimum", self.exclusive_minimum),
-                           ("maximum", self.maximum), ("multipleOf", self.multiple_of),
-                           ("default", self.default)):
+                           ("maximum", self.maximum), ("exclusiveMaximum", self.exclusive_maximum),
+                           ("multipleOf", self.multiple_of), ("default", self.default),
+                           ("description", self.description)):
             if value is not None:
                 result[key] = value
         return result
 
 
-def number(*, default=None, minimum=None, exclusive_minimum=None, maximum=None) -> Field:
+def number(*, default=None, minimum=None, exclusive_minimum=None, maximum=None, exclusive_maximum=None,
+           description=None) -> Field:
     return Field("number", default=default, minimum=minimum, exclusive_minimum=exclusive_minimum,
-                 maximum=maximum)
+                 maximum=maximum, exclusive_maximum=exclusive_maximum, description=description)
 
 
-def integer(*, default=None, minimum=None, maximum=None, multiple_of=None) -> Field:
-    return Field("integer", default=default, minimum=minimum, maximum=maximum, multiple_of=multiple_of)
+def integer(*, default=None, minimum=None, maximum=None, multiple_of=None, description=None) -> Field:
+    return Field("integer", default=default, minimum=minimum, maximum=maximum, multiple_of=multiple_of,
+                 description=description)
 
 
-def boolean(*, default=None) -> Field:
-    return Field("boolean", default=default)
+def boolean(*, default=None, description=None) -> Field:
+    return Field("boolean", default=default, description=description)
 
 
 def option(spec: Field) -> Any:

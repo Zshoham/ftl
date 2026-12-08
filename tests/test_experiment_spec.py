@@ -163,9 +163,17 @@ class ExperimentSpecTests(unittest.TestCase):
             self.assertEqual((root / "preserved").read_bytes(), b"user data")
 
     def test_saved_document_is_complete_and_reproduces_itself(self):
-        resolved = resolve_experiment(self.spec())
+        spec = self.spec()
+        spec["candidates"] = [{"name": "bsr", "protocol": "bsr", "settings": {"send_rate_Bps": 2_000_000}}]
+        resolved = resolve_experiment(spec)
         document = resolved.document
-        self.assertEqual(document["network"]["forward"]["rate_Bps"], 1_000_000)
+        # Defaults are filled in and numbers keep their JSON form; candidates record only what was supplied.
+        self.assertEqual(document["network"]["forward"],
+                         {"rate_Bps": 1_000_000, "latency_ms": 20, "loss_percent": 0, "queue_packets": 1000})
+        self.assertIs(type(document["network"]["forward"]["rate_Bps"]), int)
+        self.assertEqual(document["analysis"], {"confidence": 0.95, "resamples": 2000, "seed": 0})
+        self.assertEqual(document["candidates"][0]["settings"], {"send_rate_Bps": 2_000_000})
+        self.assertIs(type(document["candidates"][0]["settings"]["send_rate_Bps"]), int)
         self.assertEqual(resolve_experiment(copy.deepcopy(document)).document, document)
         for key, value in (("receiver", {"lifecycle": "fresh"}), ("environment", {"kind": "managed"})):
             invalid = self.spec()

@@ -1,8 +1,11 @@
 """Parse an experiment document once into an immutable :class:`Experiment`.
 
 ``ftlbench run`` and every component below it start from the object returned
-here; nothing downstream re-validates the raw document. Defaults live in one
-table and match ``schemas/experiment.schema.json``.
+here; nothing downstream re-validates the raw document. Its numeric and
+boolean fields are declared once below and also render
+``schemas/experiment.schema.json`` (:func:`json_schema`, written by
+``ftlbench schema``); rules a JSON Schema cannot express (unique candidate
+names, overlapping paths, streaming capability, arrival timing) are runtime-only.
 
 ``protocols`` lists protocol modules to load beyond the installed ones, by
 dotted name or by path relative to the experiment file. The normalized
@@ -13,18 +16,59 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import math
 from pathlib import Path, PurePosixPath
 import random
 from typing import Any, Mapping
 
 from ftlbench import registry
+from ftlbench.settings import Field, Settings, boolean, integer, number
 
 SCHEMA_VERSION = 3
-DEFAULTS = {"name": "Protocol experiment", "seed": 1, "repetitions": 1, "timeout_s": 60}
-LINK_DEFAULTS = {"rate_Bps": 1_000_000, "latency_ms": 20, "loss_percent": 0, "queue_packets": 1000}
-ANALYSIS_DEFAULTS = {"confidence": 0.95, "resamples": 2000, "seed": 0}
-_TOP_LEVEL = {"$schema", "schema_version", "name", "seed", "repetitions", "timeout_s", "protocols",
+DEFAULT_NAME = "Protocol experiment"
+EXPERIMENT_FIELDS = {
+    "seed": integer(default=1, minimum=0),
+    "repetitions": integer(default=1, minimum=1),
+    "timeout_s": number(default=60, exclusive_minimum=0),
+}
+SIZE_BYTES = integer(minimum=0)
+PASSES = integer(
+    default=1, minimum=1,
+    description="How many times one trial offers the file set, in one protocol session. Above 1, pass N is "
+                "offered under pass-N/ (zero-padded) with its own generated content.",
+)
+ARRIVALS = Settings("arrivals", "Arrivals", {
+    "interval_s": number(
+        exclusive_minimum=0,
+        description="Fixed inter-arrival interval, or normal mean. With size_scaled, the reference interval for a "
+                    "mean-sized workload file.",
+    ),
+    "stddev_s": number(
+        default=0, minimum=0,
+        description="Standard deviation of seeded normal inter-arrival gaps; negative samples are clamped to zero. "
+                    "With size_scaled, scaled by the previous file's size alongside interval_s.",
+    ),
+    "size_scaled": boolean(
+        default=False,
+        description="Scale each gap by the previous file's size divided by mean workload file size, including "
+                    "across pass boundaries. Empty files add no gap; at least one file must be nonempty.",
+    ),
+    "seed": integer(
+        minimum=0,
+        description="Arrival RNG seed, independent of generated file bytes. Omit to use the experiment seed.",
+    ),
+})
+LINK = Settings("link", "Link", {
+    "rate_Bps": number(default=1_000_000, exclusive_minimum=0),
+    "latency_ms": number(default=20, minimum=0),
+    "loss_percent": number(default=0, minimum=0, maximum=100),
+    "queue_packets": integer(default=1000, minimum=1),
+})
+ANALYSIS = Settings("analysis", "Analysis", {
+    "confidence": number(default=0.95, exclusive_minimum=0, exclusive_maximum=1),
+    "resamples": integer(default=2000, minimum=100),
+    "seed": integer(default=0, minimum=0),
+})
+_TOP_LEVEL = {"$schema", "schema_version", "name", *EXPERIMENT_FIELDS, "protocols",
               "workload", "candidates", "network", "analysis"}
 
 
@@ -129,16 +173,8 @@ def _integer(value, where, minimum):
     return value
 
 
-def _number(value, where, minimum, *, positive=False, below=None):
-    try:
-        valid = (not isinstance(value, bool) and isinstance(value, (int, float)) and
-                 math.isfinite(value) and value >= minimum and (not positive or value > 0))
-    except OverflowError:
-        valid = False
-    if not valid:
-        raise ValueError(f"{where} must be finite and {'positive' if positive else f'>= {minimum}'}")
-    if below is not None and value >= below:
-        raise ValueError(f"{where} must be less than {below}")
+def _field(spec: Field, value, where):
+    spec.check(value, where)
     return value
 
 
@@ -184,7 +220,7 @@ def _files(value) -> tuple[dict[str, Any], ...]:
         if name in names:
             raise ValueError(f"duplicate file path: {name}")
         names.add(name)
-        files.append({"path": name, "size_bytes": _integer(entry.get("size_bytes"), f"{name} size_bytes", 0)})
+        files.append({"path": name, "size_bytes": _field(SIZE_BYTES, entry.get("size_bytes"), f"{name} size_bytes")})
     for name in names:
         if any(parent.as_posix() in names for parent in PurePosixPath(name).parents):
             raise ValueError(f"file path overlaps another file: {name}")
@@ -193,38 +229,19 @@ def _files(value) -> tuple[dict[str, Any], ...]:
 
 def _network(value) -> dict[str, dict[str, Any]]:
     network = _object(value, {"forward", "reverse"}, "network")
-    links = {}
-    for direction in ("forward", "reverse"):
-        link = {**LINK_DEFAULTS, **_object(network.get(direction, {}), set(LINK_DEFAULTS), direction)}
-        _number(link["rate_Bps"], f"{direction}.rate_Bps", 0, positive=True)
-        _number(link["latency_ms"], f"{direction}.latency_ms", 0)
-        if _number(link["loss_percent"], f"{direction}.loss_percent", 0) > 100:
-            raise ValueError(f"{direction}.loss_percent must be <= 100")
-        _integer(link["queue_packets"], f"{direction}.queue_packets", 1)
-        links[direction] = link
-    return links
-
-
-def _analysis(value) -> dict[str, Any]:
-    analysis = {**ANALYSIS_DEFAULTS, **_object(value, set(ANALYSIS_DEFAULTS), "analysis")}
-    _number(analysis["confidence"], "analysis.confidence", 0, positive=True, below=1)
-    _integer(analysis["resamples"], "analysis.resamples", 100)
-    _integer(analysis["seed"], "analysis.seed", 0)
-    return analysis
+    return {direction: LINK.with_defaults(network.get(direction, {}), direction)
+            for direction in ("forward", "reverse")}
 
 
 def _arrivals(value) -> dict[str, float | bool]:
-    value = _object(value, {"interval_s", "stddev_s", "size_scaled", "seed"}, "workload.arrivals")
-    result = {
-        "interval_s": _number(value.get("interval_s"), "workload.arrivals.interval_s", 0, positive=True),
-        "stddev_s": _number(value.get("stddev_s", 0), "workload.arrivals.stddev_s", 0),
-    }
-    if "size_scaled" in value:
-        if not isinstance(value["size_scaled"], bool):
-            raise ValueError("workload.arrivals.size_scaled must be a boolean")
-        result["size_scaled"] = value["size_scaled"]
-    if "seed" in value:
-        result["seed"] = _integer(value["seed"], "workload.arrivals.seed", 0)
+    value = ARRIVALS.validate(value, "workload.arrivals")
+    if "interval_s" not in value:
+        raise ValueError("workload.arrivals.interval_s is required")
+    result = {"interval_s": value["interval_s"],
+              "stddev_s": value.get("stddev_s", ARRIVALS.fields["stddev_s"].default)}
+    for key in ("size_scaled", "seed"):
+        if key in value:
+            result[key] = value[key]
     return result
 
 
@@ -236,7 +253,7 @@ def resolve_experiment(value, *, base: Path | None = None) -> Experiment:
     value = _object(value, _TOP_LEVEL, "experiment")
     if _integer(value.get("schema_version"), "schema_version", 1) != SCHEMA_VERSION:
         raise ValueError(f"unsupported experiment schema_version: {value['schema_version']}")
-    name = value.get("name", DEFAULTS["name"])
+    name = value.get("name", DEFAULT_NAME)
     if not isinstance(name, str) or not name.strip():
         raise ValueError("name must be a nonempty string")
     _protocol_modules(value.get("protocols", []), base)
@@ -249,13 +266,11 @@ def resolve_experiment(value, *, base: Path | None = None) -> Experiment:
                 raise ValueError(f"protocol {candidate.protocol!r} does not support streaming arrivals")
     experiment = Experiment(
         name=name.strip(),
-        seed=_integer(value.get("seed", DEFAULTS["seed"]), "seed", 0),
-        repetitions=_integer(value.get("repetitions", DEFAULTS["repetitions"]), "repetitions", 1),
-        timeout_s=_number(value.get("timeout_s", DEFAULTS["timeout_s"]), "timeout_s", 0, positive=True),
+        **{key: _field(spec, value.get(key, spec.default), key) for key, spec in EXPERIMENT_FIELDS.items()},
         candidates=candidates,
-        analysis=_analysis(value.get("analysis", {})),
+        analysis=ANALYSIS.with_defaults(value.get("analysis", {}), "analysis"),
         files=_files(workload.get("files")),
-        passes=_integer(workload.get("passes", 1), "workload.passes", 1),
+        passes=_field(PASSES, workload.get("passes", PASSES.default), "workload.passes"),
         network=_network(value.get("network", {})),
         protocol_modules=tuple(sorted({registry.provider(candidate.protocol) for candidate in candidates})),
         arrivals=arrivals,
@@ -268,10 +283,79 @@ def resolve_experiment(value, *, base: Path | None = None) -> Experiment:
     return experiment
 
 
+def json_schema(candidate_ref: str) -> dict[str, Any]:
+    """The experiment's JSON Schema; ``candidate_ref`` is the generated candidate schema's relative path."""
+    name = {"type": "string", "pattern": "\\S"}
+    arrivals = {**ARRIVALS.json_schema(), "required": ["interval_s"],
+                "description": "Release files in declared order across all passes, starting at time zero, "
+                               "independently of transfer completion. Omit for an upfront batch."}
+    return {
+        "title": "FTL Bench experiment",
+        "description": "An experiment accepted by `ftlbench run`.",
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["schema_version", "workload", "candidates"],
+        "properties": {
+            "$schema": {"type": "string"},
+            "schema_version": {"const": SCHEMA_VERSION},
+            "name": {**name, "default": DEFAULT_NAME},
+            **{key: spec.schema() for key, spec in EXPERIMENT_FIELDS.items()},
+            "protocols": {
+                "type": "array",
+                "items": name,
+                "description": "Protocol modules to load beyond the installed ones: dotted module names, or paths "
+                               "to a .py file or package directory relative to this file.",
+            },
+            "workload": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["files"],
+                "properties": {
+                    "files": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["path", "size_bytes"],
+                            "properties": {
+                                "path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.{1,2}(?:/|$))[^\\u0000-\\u001f\\u007f]+$",
+                                    "description": "A canonical relative POSIX path. Runtime validation also "
+                                                   "rejects duplicate and overlapping file paths.",
+                                },
+                                "size_bytes": SIZE_BYTES.schema(),
+                            },
+                        },
+                    },
+                    "passes": PASSES.schema(),
+                    "arrivals": arrivals,
+                },
+            },
+            "candidates": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"$ref": candidate_ref},
+                "description": "Candidate names must be unique; runtime validation enforces this.",
+            },
+            "network": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"forward": {"$ref": "#/$defs/link"}, "reverse": {"$ref": "#/$defs/link"}},
+            },
+            "analysis": ANALYSIS.json_schema(),
+        },
+        "$defs": {"link": LINK.json_schema()},
+    }
+
+
 def load_experiment(path: Path) -> Experiment:
     path = Path(path)
     value = json.loads(path.read_text(), object_pairs_hook=_unique_object)
     return resolve_experiment(value, base=path.resolve().parent)
 
 
-__all__ = ["Candidate", "DEFAULTS", "Experiment", "load_experiment", "resolve_experiment"]
+__all__ = ["ANALYSIS", "ARRIVALS", "Candidate", "DEFAULT_NAME", "EXPERIMENT_FIELDS", "Experiment", "LINK", "PASSES", "SIZE_BYTES",
+           "json_schema", "load_experiment", "resolve_experiment"]
