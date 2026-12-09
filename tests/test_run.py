@@ -70,15 +70,15 @@ class RecorderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "run"
             recorder = RunRecorder(output, resolved, {"created_utc": "2026-01-01T00:00:00Z"})
-            for trial in range(1, 5):
-                for candidate, values in goodput.items():
-                    value = values[trial - 1]
-                    ok = value is not None
-                    recorder.record({
-                        "status": "ok" if ok else "error", "verified": ok, "seed": trial,
-                        "elapsed_s": 8000 / value if ok else None, "delivered_bytes": 8000 if ok else None,
-                        "goodput_Bps": value, "error": None if ok else "TimeoutError: trial deadline exceeded",
-                    }, candidate=candidate, trial=trial)
+            for planned in resolved.trials():
+                recorder.begin(planned)
+                value = goodput[planned.candidate.name][planned.repetition - 1]
+                ok = value is not None
+                recorder.record(planned, {
+                    "status": "ok" if ok else "error", "verified": ok,
+                    "elapsed_s": 8000 / value if ok else None, "delivered_bytes": 8000 if ok else None,
+                    "goodput_Bps": value, "error": None if ok else "TimeoutError: trial deadline exceeded",
+                })
             recorder.finalize()
 
             rows = json.loads((output / "results.json").read_text())
@@ -101,6 +101,37 @@ class RecorderTests(unittest.TestCase):
                 self.assertEqual(len(list(csv.DictReader(stream))), 8)
             self.assertEqual(json.loads((output / "experiment.json").read_text()), resolved.document)
             self.assertIn("1 failed trial", (output / "report.html").read_text())
+
+    def test_rows_carry_trial_identity_run_relative_artifacts_and_infrastructure_failures(self):
+        resolved = resolve_experiment(experiment())
+        first, second = list(resolved.trials())[:2]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "run"
+            recorder = RunRecorder(output, resolved, {"created_utc": "2026-01-01T00:00:00Z"})
+            trial_dir = recorder.begin(first)
+            (trial_dir / "traffic.pcap").write_bytes(b"pcap")
+            (output / "outside.json").write_text("{}")
+            row = recorder.record(first, {
+                "status": "ok", "verified": True, "elapsed_s": 1.0, "delivered_bytes": 8000,
+                "goodput_Bps": 8000.0, "error": None, "capture": "traffic.pcap",
+                "receiver_capture": "receiver.pcap", "timeline": "../../outside.json",
+            })
+            self.assertEqual((row["candidate"], row["trial"], row["seed"], row["order"]),
+                             (first.candidate.name, first.repetition, first.seed, first.order))
+            self.assertEqual(row["capture"], f"trials/{first.directory}/traffic.pcap")
+            self.assertIsNone(row["receiver_capture"])  # named but never written
+            self.assertIsNone(row["timeline"])  # outside the trial directory
+
+            recorder.begin(second)
+            with self.assertRaisesRegex(ValueError, "must be verified"):
+                recorder.record(second, {"status": "ok", "verified": False, "elapsed_s": 1.0, "error": None})
+            # The rejected result wrote no row, so the Trial can still be recorded.
+            failed = recorder.record_failure(second, RuntimeError("namespace setup failed"))
+            self.assertEqual((failed["status"], failed["failure_phase"], failed["error"]),
+                             ("error", "infrastructure", "RuntimeError: namespace setup failed"))
+            self.assertTrue(failed["infrastructure_error"])
+            self.assertIsNone(failed["forward_wire_bytes"])
+            self.assertEqual(len((output / "results.jsonl").read_text().splitlines()), 2)
 
 
 if __name__ == "__main__":

@@ -5,8 +5,9 @@ by the body and acknowledged with ``OK``.  The candidate setting ``mode`` makes
 the adapter misbehave on purpose so the Trial lifecycle can be checked against
 each failure: ``ok``, ``fail``, ``leak`` (an error carrying a secret setting),
 ``hang``, ``extra`` (deliver a file that was not offered), ``skip`` (leave
-the last offered file out) and ``bad-options`` (the integration raises while
-building the adapter's options, naming the token).  The lab setting
+the last offered file out), ``fail-late`` (deliver every file, then fail as
+if the last acknowledgement was lost) and ``bad-options`` (the integration
+raises while building the adapter's options, naming the token).  The lab setting
 ``receiver=stop-fails`` or ``stop-hangs`` makes the receiver raise or hang when it
 is stopped.  The adapter reports its counters in a
 ``UserDict``, a Mapping that is not a ``dict``.  The port comes from
@@ -84,6 +85,8 @@ def upload(source, files, options, timeout):
             if stream.readline() != b"OK\n":
                 raise ConnectionError("the receiver did not acknowledge a file")
             sent += 1
+    if mode == "fail-late":
+        raise ConnectionError("the test adapter lost the final acknowledgement")
     return UserDict({"files_sent": sent})
 
 

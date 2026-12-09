@@ -179,6 +179,14 @@ class TrialTests(unittest.TestCase):
         self.assert_receiver_stopped()
         self.assertFalse((self.trial_dir / "receiver-scratch").exists())
 
+    def test_an_adapter_failure_after_full_delivery_reports_no_throughput(self):
+        result = self.run_trial(self.config(mode="fail-late"))
+
+        self.assertEqual((result["status"], result["verified"], result["failure_phase"]),
+                         ("error", True, "transfer"))
+        self.assertIsNone(result["delivered_bytes"])
+        self.assertIsNone(result["goodput_Bps"])
+
     def test_adapter_timeout_is_a_transfer_failure_at_the_deadline(self):
         started = time.monotonic()
         result = self.run_trial(self.config(mode="hang", timeout_s=1))

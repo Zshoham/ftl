@@ -76,7 +76,6 @@ from ftlbench.experiments.document import Experiment
 from ftlbench.experiments.network import run_trial
 from ftlbench.experiments.recorder import RunRecorder
 from ftlbench.experiments.spec import generate_workload
-from ftlbench.experiments.trial import LINK_FIELDS
 from ftlbench.reporting.statistics import succeeded
 
 # Lab tool versions, with the exact command producing them; protocol integrations
@@ -261,64 +260,6 @@ def _preflight(experiment, output):
         lab_server.check_protocol_dependencies(candidate.protocol)
 
 
-def _artifact_relative(run_root, trial_dir, artifact):
-    if not isinstance(artifact, str) or not artifact:
-        return None
-    relative = Path(artifact)
-    if relative.is_absolute():
-        try:
-            relative = relative.relative_to(run_root)
-        except ValueError:
-            return None
-    elif relative.parts and relative.parts[0] == "trials":
-        pass  # already relative to the run root
-    else:
-        relative = trial_dir.relative_to(run_root) / relative
-    if ".." in relative.parts:
-        return None
-    if not (run_root / relative).is_file():
-        return None
-    return relative.as_posix()
-
-
-def _result_row(base, result, run_root, trial_dir):
-    if not isinstance(result, dict):
-        raise RuntimeError("network run_trial returned a non-object result")
-    row = dict(base)
-    row.update(result)
-    status = row.get("status")
-    if status not in ("ok", "error"):
-        raise RuntimeError(f"network run_trial returned an invalid status: {status!r}")
-    row["status"] = status
-    row["verified"] = row.get("verified") is True
-    success = status == "ok" and row["verified"]
-    if status == "ok" and not row["verified"]:
-        row["status"] = "error"
-        row["error"] = row.get("error") or "receiver verification failed"
-        row["failure_phase"] = row.get("failure_phase") or "verify"
-    row["delivered_bytes"] = row.get("delivered_bytes") if success else None
-    row["goodput_Bps"] = row.get("goodput_Bps") if success else None
-    for key in LINK_FIELDS:
-        value = row.get(key)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            row[key] = None
-    row["error"] = row.get("error") or None
-    row["implementation"] = row.get("implementation") or base["candidate"]
-    row["capture"] = _artifact_relative(run_root, trial_dir, row.get("capture"))
-    row["receiver_capture"] = _artifact_relative(run_root, trial_dir, row.get("receiver_capture"))
-    row["timeline"] = _artifact_relative(run_root, trial_dir, row.get("timeline"))
-    return row
-
-
-def _failure_row(base, error):
-    row = dict(base)
-    row.update(status="error", verified=False, infrastructure_error=True, failure_phase="infrastructure",
-               error=f"{type(error).__name__}: {error}"[:4096], delivered_bytes=None,
-               goodput_Bps=None, **dict.fromkeys(LINK_FIELDS),
-               capture=None, receiver_capture=None, timeline=None, implementation=base["candidate"])
-    return row
-
-
 def _print_progress(row, completed, planned):
     label = f"[{completed}/{planned}] {row['candidate']} (trial {row['trial']})"
     if row.get("status") == "ok" and row.get("verified") is True:
@@ -384,26 +325,20 @@ def run(experiment: Experiment, output) -> int:
         ])
         for trial in experiment.trials():
             candidate = trial.candidate
-            directory = output / "trials" / trial.directory
-            directory.mkdir(parents=True)
-            base = {"candidate": candidate.name, "protocol": candidate.protocol, "trial": trial.repetition,
-                    "seed": trial.seed, "order": trial.order,
-                    "trial_dir": directory.relative_to(output).as_posix(),
-                    "started_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            directory = recorder.begin(trial)
             try:
                 result = run_trial(experiment, trial, temporary / "workload", files, directory)
             except KeyboardInterrupt:
                 raise
             except Exception as error:
-                row = recorder.record(_failure_row(base, error), candidate=candidate.name, trial=trial.repetition)
+                row = recorder.record_failure(trial, error)
                 _print_progress(row, len(rows), planned)
                 aborted = {"reason": f"infrastructure error in trial {trial.index} "
                                      f"({candidate.name} repetition {trial.repetition})",
                            "error": row["error"], "planned_trials": planned,
                            "completed_trials": len(rows)}
                 break
-            row = recorder.record(_result_row(base, result, output, directory),
-                                  candidate=candidate.name, trial=trial.repetition)
+            row = recorder.record(trial, result)
             _print_progress(row, len(rows), planned)
     except KeyboardInterrupt:
         interrupted = True

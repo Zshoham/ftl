@@ -133,6 +133,12 @@ def _validate_row(row: Mapping[str, Any]) -> None:
         raise ValueError("result verified must be boolean")
     if row["error"] is not None and not isinstance(row["error"], str):
         raise ValueError("result error must be a string or null")
+    if row["status"] not in ("ok", "error"):
+        raise ValueError(f"result status must be 'ok' or 'error', not {row['status']!r}")
+    if row["status"] == "ok" and not row["verified"]:
+        raise ValueError("an ok result must be verified")
+    if row["status"] != "ok" and (row["delivered_bytes"] is not None or row["goodput_Bps"] is not None):
+        raise ValueError("a failed result delivers nothing: delivered_bytes and goodput_Bps must be null")
 
 
 def _render_csv(

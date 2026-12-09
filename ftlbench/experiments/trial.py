@@ -333,10 +333,12 @@ class Trial:
 
         observation = self.host.observe()
         measured = self._measure(verified, observation)
-        delivered = sum(entry.size for entry in self.files) if verified else None
-        goodput = delivered / self.elapsed if (verified and self.elapsed > 0) else None
+        ok = self.error is None and verified
+        # Only a successful Trial delivered: files that verify after a failed transfer are not its throughput.
+        delivered = sum(entry.size for entry in self.files) if ok else None
+        goodput = delivered / self.elapsed if (ok and self.elapsed > 0) else None
         return {
-            "status": "ok" if (self.error is None and verified) else "error",
+            "status": "ok" if ok else "error",
             "elapsed_s": round(self.elapsed, 6),
             "verified": verified,
             "error": self.error,
