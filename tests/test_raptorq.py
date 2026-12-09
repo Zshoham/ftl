@@ -6,6 +6,7 @@ import time
 import unittest
 
 from protocols.raptorq import wire
+from protocols.stream.wire import RECORD_HEADER
 from protocols.raptorq.repair import RAPTORQ, LinkEstimate, RaptorQOptions, RaptorQSender, required_symbols
 from protocols.stream.transport import Outbound, SourceStream, send
 from tests.stream_cases import KEY, Served, StreamTransportCases, entries, proxy, tree
@@ -145,6 +146,23 @@ class RaptorQGoodputTests(unittest.TestCase):
         self.assertEqual(set(result.first_sent_ns), {"a/first.bin", "empty", "second.bin"})
         # first.bin's 21-byte record header ends in the second source symbol, its first packet.
         self.assertEqual(result.first_sent_ns["a/first.bin"], (EPOCH + 2) * 10**9)
+
+    def test_a_stream_that_stops_parsing_credits_only_the_files_before_the_bad_record(self):
+        good = wire.record_header("a", 10) + b"x" * 10
+        bad = RECORD_HEADER.pack(5, 0)  # a zero path length is not a record
+        first = good + bad + bytes(32 - len(good) - len(bad))
+        stream = first + wire.record_header("b", 5) + b"y" * 5
+        size, session = 32, 5
+        setup = udp(wire.FRAMING.seal(bytes(32), wire.SETUP, session,
+                                      wire.SETUP_BODY.pack(1, len(stream), size, 4, 100, 0)))
+        packets = [setup] + [
+            udp(wire.FRAMING.seal(bytes(32), wire.DATA, session, wire.DATA_HEADER.pack(2 + esi, 0)
+                                  + wire.PAYLOAD_ID.pack(esi) + stream[esi * size:(esi + 1) * size]))
+            for esi in range(2)
+        ]
+        result = delivery(packets, packets, wire.CapturedFiles())
+        self.assertEqual(sum(count for _, count in result.goodput), 10)
+        self.assertEqual(set(result.first_sent_ns), {"a"})
 
 
 if __name__ == "__main__":

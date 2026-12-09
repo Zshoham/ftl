@@ -13,7 +13,6 @@ transmission numbers order updates, so old probes cannot reopen a stream.
 """
 from __future__ import annotations
 
-from bisect import bisect_right
 from dataclasses import dataclass, field
 import struct
 
@@ -30,6 +29,7 @@ from protocols.stream.wire import (
     REPORT,
     SETUP,
     TAG_BYTES,
+    CapturedRecords,
     Framing,
     RecordParser,
     WireError,
@@ -72,20 +72,16 @@ def decode_report(body) -> tuple[int, int, list[tuple[int, int]]]:
 @dataclass(slots=True)
 class _Layout:
     offsets: list = field(default_factory=list)   # stream offset of each sequence
-    starts: list = field(default_factory=list)    # stream offset of each record header
-    records: list = field(default_factory=list)   # (content start, size, path)
-    parser: RecordParser | None = field(default_factory=RecordParser)
+    stream: CapturedRecords = field(default_factory=CapturedRecords)
 
 
 class CapturedFiles:
     """Goodput decoder for captured Sprint datagrams (see :mod:`ftlbench.reporting.goodput`).
 
     The sender's capture holds every first transmission in sequence order, so
-    replaying it through a :class:`RecordParser` recovers where each record's
+    replaying it through :class:`CapturedRecords` recovers where each record's
     header and contents lie in the stream. Each DATA datagram then maps to the
-    content byte ranges of the files it carries, one stream per file, with
-    record headers excluded; a datagram that carries only an empty file's
-    header yields an empty range that still marks the file's first packet.
+    content byte ranges of the files it carries.
     Envelopes are cleartext, so no key is needed; the lab link carries only the
     trial's own traffic, so tags are not checked. Decode the sender's capture
     first.
@@ -104,30 +100,13 @@ class CapturedFiles:
         sequence = DATA_HEADER.unpack_from(payload, ENVELOPE.size)[1]
         body = payload[ENVELOPE.size + DATA_HEADER.size:-TAG_BYTES]
         layout = self.sessions.setdefault(session, _Layout())
-        if sequence == len(layout.offsets) and layout.parser is not None:
-            layout.offsets.append(layout.parser.offset)
-            try:
-                for event in layout.parser.feed(body):
-                    if event[0] == "open":
-                        path, size = event[1], event[2]
-                        content = layout.parser.offset
-                        layout.starts.append(content - RECORD_HEADER.size - len(path.encode("utf-8")))
-                        layout.records.append((content, size, path))
-            except WireError:
-                layout.parser = None  # Not a stream this decoder understands; stop placing it.
+        if sequence == len(layout.offsets) and layout.stream.placing:
+            layout.offsets.append(layout.stream.parsed)
+            layout.stream.feed(body)
         if sequence >= len(layout.offsets):
             return None
         start = layout.offsets[sequence]
-        end = start + len(body)
-        ranges = []
-        index = max(0, bisect_right(layout.starts, start) - 1)
-        while index < len(layout.records) and layout.starts[index] < end:
-            content, size, path = layout.records[index]
-            if content + size > start or (size == 0 and layout.starts[index] >= start):
-                low = min(max(start, content) - content, size)
-                ranges.append(((session, index), low, max(low, min(end, content + size) - content), path))
-            index += 1
-        return ranges
+        return layout.stream.ranges(session, start, start + len(body))
 
 
 __all__ = [

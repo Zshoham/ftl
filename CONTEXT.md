@@ -23,7 +23,7 @@ One fixed-size piece of a RaptorQ source block: a source symbol is stream bytes,
 _Avoid_: Packet, when meaning the coded unit
 
 **Paced stream**:
-The transport shared by Sprint and RaptorQ (`protocols/stream`): one authenticated UDP stream of the whole file set sent at a fixed rate from the first datagram, with the session lifecycle, staging and publication of each file by rename, completion (`DONE` means every file is at its final path), deadlines and the `send`/`receive` command line. A stream protocol is declared as one **Repair adapter** and contributes its own Lab integration facts (port, caveats, goodput decoder, options).
+The transport shared by Sprint and RaptorQ (`protocols/stream`): one authenticated UDP stream of the whole file set sent at a fixed rate from the first datagram, with the session lifecycle, staging and publication of each file by rename, completion (`DONE` means every file is at its final path), deadlines and the `send`/`receive` command line. It also owns where each record lies in a captured stream (`CapturedRecords`), so a stream protocol's goodput decoder only maps its own datagrams to stream bytes. A stream protocol is declared as one **Repair adapter** and contributes its own Lab integration facts (port, caveats, goodput decoder, options).
 
 **Repair adapter**:
 A stream protocol's two halves at the paced stream's seam: the sender side decides which datagram goes next and what receiver feedback means, the receiver side turns datagrams back into stream bytes and writes the feedback. Sprint's repairs the packets that loss reports name; RaptorQ's sends fresh repair symbols sized from the measured loss and need reports.

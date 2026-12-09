@@ -12,6 +12,7 @@ cut the stream into datagrams and repair it, not in this framing.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Iterator
 import hmac
 import struct
@@ -140,8 +141,59 @@ class RecordParser:
                 yield ("close",)
 
 
+class CapturedRecords:
+    """Where each record of one captured session's record stream lies, learned by replaying it.
+
+    A goodput decoder feeds the stream bytes it recovers from a capture, in
+    stream order, and then asks which file content a stream range carries.
+    A stream that stops parsing as records is not one the decoder understands:
+    it stops being placed, and ``parsed`` stops growing.
+    """
+
+    def __init__(self):
+        self._parser: RecordParser | None = RecordParser()
+        self._starts: list[int] = []                    # stream offset of each record header
+        self._records: list[tuple[int, int, str]] = []  # (content start, size, path)
+        self.parsed = 0                                 # stream bytes replayed so far
+
+    @property
+    def placing(self) -> bool:
+        """Whether the stream still parses, so its next bytes can be fed."""
+        return self._parser is not None
+
+    def feed(self, chunk) -> None:
+        """Replay the next ``chunk`` of stream bytes; requires ``placing``."""
+        self.parsed += len(chunk)
+        try:
+            for event in self._parser.feed(chunk):
+                if event[0] == "open":
+                    path, size = event[1], event[2]
+                    content = self._parser.offset
+                    self._starts.append(content - RECORD_HEADER.size - len(path.encode("utf-8")))
+                    self._records.append((content, size, path))
+        except WireError:
+            self._parser = None
+
+    def ranges(self, session: int, start: int, end: int) -> list:
+        """Content byte ranges of stream bytes ``[start, end)``, one per file, record headers excluded.
+
+        Each range is ``((session, record index), low, high, path)``. A range
+        that carries only an empty file's header yields an empty range, which
+        still marks the file's first packet.
+        """
+        ranges = []
+        index = max(0, bisect_right(self._starts, start) - 1)
+        while index < len(self._records) and self._starts[index] < end:
+            content, size, path = self._records[index]
+            if content + size > start or (size == 0 and self._starts[index] >= start):
+                low = min(max(start, content) - content, size)
+                ranges.append(((session, index), low, max(low, min(end, content + size) - content), path))
+            index += 1
+        return ranges
+
+
 __all__ = [
-    "DATA", "DONE", "DONE_BODY", "ENVELOPE", "ERROR", "FLAG_FSYNC", "Framing", "IP_UDP_BYTES", "MAX_DATAGRAM",
-    "RECORD_HEADER", "REPORT", "RecordParser", "SETUP", "TAG_BYTES", "WireError", "link_bytes", "load_key",
-    "record_header",
+    "CapturedRecords", "DATA", "DONE", "DONE_BODY", "ENVELOPE", "ERROR", "FLAG_FSYNC", "Framing", "IP_UDP_BYTES",
+    "MAX_DATAGRAM", "RECORD_HEADER", "REPORT", "RecordParser", "SETUP", "TAG_BYTES", "WireError", "link_bytes",
+    "load_key", "record_header",
 ]

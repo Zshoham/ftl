@@ -25,7 +25,6 @@ DONE retains the final block count and is sent only after all records publish.
 """
 from __future__ import annotations
 
-from bisect import bisect_right
 from dataclasses import dataclass, field
 import struct
 
@@ -38,12 +37,11 @@ from protocols.stream.wire import (
     FLAG_FSYNC,
     IP_UDP_BYTES,
     MAX_DATAGRAM,
-    RECORD_HEADER,
     REPORT,
     SETUP,
     TAG_BYTES,
+    CapturedRecords,
     Framing,
-    RecordParser,
     WireError,
     link_bytes,
     load_key,
@@ -124,10 +122,7 @@ def decode_report(body) -> tuple[int, int, int, list[tuple[int, int]]]:
 class _Layout:
     blocks: list | None = None
     symbol_bytes: int = 0
-    starts: list = field(default_factory=list)    # stream offset of each record header
-    records: list = field(default_factory=list)   # (content start, size, path)
-    parser: RecordParser | None = field(default_factory=RecordParser)
-    parsed_to: int = 0                            # stream offset the parser has consumed
+    stream: CapturedRecords = field(default_factory=CapturedRecords)
     last_tx: int = 0
     streaming: bool = False
     seen: dict = field(default_factory=dict)      # block -> distinct ESIs seen in this capture
@@ -145,7 +140,7 @@ class CapturedFiles:
     source symbol's bytes are credited to whichever symbol replaces it.
 
     The sender's capture holds the ``SETUP`` (block layout) and every source
-    symbol in stream order, which a :class:`RecordParser` turns into the
+    symbol in stream order, which :class:`CapturedRecords` turns into the
     record layout. ``tx`` restarting marks the switch to the receiver's
     capture, which resets the per-block counts. Envelopes are cleartext, so no
     key is needed; the lab link carries only the trial's own traffic, so tags
@@ -195,18 +190,8 @@ class CapturedFiles:
         block = layout.blocks[block_index]
         esi = PAYLOAD_ID.unpack_from(payload, ENVELOPE.size + header.size)[0] & MAX_ESI
         size = layout.symbol_bytes
-        if esi < block.symbols and block.start + esi * size == layout.parsed_to and layout.parser is not None:
-            symbol = payload[ENVELOPE.size + header.size + PAYLOAD_ID.size:-TAG_BYTES]
-            layout.parsed_to += len(symbol)
-            try:
-                for event in layout.parser.feed(symbol):
-                    if event[0] == "open":
-                        path, file_size = event[1], event[2]
-                        content = layout.parser.offset
-                        layout.starts.append(content - RECORD_HEADER.size - len(path.encode("utf-8")))
-                        layout.records.append((content, file_size, path))
-            except WireError:
-                layout.parser = None  # Not a stream this decoder understands; stop placing it.
+        if esi < block.symbols and block.start + esi * size == layout.stream.parsed and layout.stream.placing:
+            layout.stream.feed(payload[ENVELOPE.size + header.size + PAYLOAD_ID.size:-TAG_BYTES])
         seen = layout.seen.setdefault(block_index, {})
         rank = seen.get(esi)
         if rank is None:
@@ -214,17 +199,9 @@ class CapturedFiles:
             rank = seen[esi] = len(seen) % block.symbols
         start = block.start + rank * size
         end = min(start + size, block.start + block.length)
-        if end > layout.parsed_to:
+        if end > layout.stream.parsed:
             return None  # Beyond the stream layout learned so far.
-        ranges = []
-        index = max(0, bisect_right(layout.starts, start) - 1)
-        while index < len(layout.records) and layout.starts[index] < end:
-            content, file_size, path = layout.records[index]
-            if content + file_size > start or (file_size == 0 and layout.starts[index] >= start):
-                low = min(max(start, content) - content, file_size)
-                ranges.append(((session, index), low, max(low, min(end, content + file_size) - content), path))
-            index += 1
-        return ranges
+        return layout.stream.ranges(session, start, end)
 
 
 __all__ = [
