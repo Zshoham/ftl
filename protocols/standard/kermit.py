@@ -13,8 +13,7 @@ from ftlbench.api import (
 )
 from .kermit_transport import PacketCarrier
 from .kermit_wire import CapturedKermit, wire_name
-from .net import _deadline, _ready_batches, _remaining
-from .ssh import _read_stderr
+from . import upload
 
 # -F attaches a LOCAL socketpair, not a network TCP connection. Explicitly turn
 # off reliable-channel optimizations: native ACKs/windows/retries must repair loss.
@@ -38,9 +37,7 @@ def _arguments(executable: str, descriptor: int, commands: str) -> list[str]:
 
 
 def upload_kermit(source: Path, files: Files, options: Options, timeout: float) -> None:
-    deadline = _deadline(timeout)
-    if isinstance(files, FileQueue):
-        deadline = min(deadline, files.deadline)
+    deadline = upload.deadline(timeout, files)
     host = options.get("host")
     if not isinstance(host, str) or not host or any(ord(c) < 32 for c in host):
         raise ValueError("Kermit host is required")
@@ -50,7 +47,7 @@ def upload_kermit(source: Path, files: Files, options: Options, timeout: float) 
     carrier = PacketCarrier((host, port))
     try:
         carrier.start()
-        batches = _ready_batches(files, deadline) if isinstance(files, FileQueue) else [list(files)]
+        batches = upload.ready_batches(files, deadline) if isinstance(files, FileQueue) else [list(files)]
         for ready in batches:
             if ready:
                 _send_batch(source, ready, carrier, deadline)
@@ -82,13 +79,13 @@ def _send_batch(source: Path, ready, carrier: PacketCarrier, deadline: float) ->
                     _arguments("kermit", carrier.native.fileno(), "take commands"),
                     cwd=directory, pass_fds=(carrier.native.fileno(),),
                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                    timeout=_remaining(deadline),
+                    timeout=upload.remaining(deadline),
                 )
             except subprocess.TimeoutExpired:
                 raise TimeoutError("Kermit upload deadline exceeded") from None
             carrier.check()
             if result.returncode:
-                raise OSError(f"Kermit transfer failed ({result.returncode}): {_read_stderr(output)}")
+                raise OSError(f"Kermit transfer failed ({result.returncode}): {upload.read_stderr(output)}")
 
 
 class KermitReceiver:
@@ -106,7 +103,7 @@ class KermitReceiver:
         self.ready = threading.Event()
 
     def start(self, deadline: float) -> str:
-        _remaining(deadline)
+        upload.remaining(deadline)
         self.carrier = PacketCarrier((self.host, self.port), receiver=True)
         self.port = self.carrier.udp.getsockname()[1]
         try:
@@ -121,7 +118,7 @@ class KermitReceiver:
             )
             self.thread = threading.Thread(target=self._drain, name="kermit-receiver", daemon=True)
             self.thread.start()
-            if not self.ready.wait(_remaining(deadline)) or self.process.poll() is not None:
+            if not self.ready.wait(upload.remaining(deadline)) or self.process.poll() is not None:
                 raise LabError("native Kermit receiver did not become ready; see lab.log")
             self.carrier.check()
         except BaseException:

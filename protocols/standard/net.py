@@ -3,81 +3,23 @@ from __future__ import annotations
 
 import ftplib
 import http.client
-import math
 import os
 from pathlib import Path
-import time
 from typing import BinaryIO
 from urllib.parse import quote, urlsplit
 
 from ftlbench.api import FileQueue, Files, Options
 
+from . import upload
+
 _CHUNK_BYTES = 256 * 1024
 _MAX_RESPONSE_BYTES = 1024 * 1024
-
-
-def _deadline(timeout: float) -> float:
-    timeout = float(timeout)
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("timeout must be finite and positive")
-    return time.monotonic() + timeout
-
-
-def _remaining(deadline: float) -> float:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("upload deadline exceeded")
-    return remaining
-
-
-def _ready_batches(files: FileQueue, deadline: float):
-    while not files.closed:
-        _remaining(deadline)
-        ready = files.poll()
-        if ready:
-            yield ready
-        else:
-            arrival = files.next_arrival_s
-            if arrival is not None:
-                time.sleep(max(0, min(deadline, files.started + arrival) - time.monotonic()))
-
-
-def _entries(files: Files, deadline: float):
-    if isinstance(files, FileQueue):
-        for ready in _ready_batches(files, deadline):
-            yield from ready
-    else:
-        yield from files
-
-
-def _component(value: object, label: str) -> str:
-    if not isinstance(value, str) or not value or value in (".", ".."):
-        raise ValueError(f"invalid {label}")
-    if "/" in value or "\\" in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
-        raise ValueError(f"invalid {label}")
-    return value
-
-
-def _relative_parts(relative: str) -> tuple[str, ...]:
-    if not isinstance(relative, str) or not relative or relative.startswith("/"):
-        raise ValueError("invalid workload relative path")
-    parts = tuple(relative.split("/"))
-    for part in parts:
-        _component(part, "workload relative path")
-    return parts
-
-
-def _entry_file(entry: object) -> tuple[BinaryIO, int]:
-    size = getattr(entry, "size")
-    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-        raise ValueError("invalid workload file size")
-    return Path(getattr(entry, "path")).open("rb"), size
 
 
 def _stream_exact(file: BinaryIO, size: int, send, deadline: float) -> None:
     remaining = size
     while remaining:
-        _remaining(deadline)
+        upload.remaining(deadline)
         block = file.read(min(_CHUNK_BYTES, remaining))
         if not block:
             raise OSError("workload file ended during upload")
@@ -93,12 +35,12 @@ def _ftp_path_parts(path: object) -> tuple[bool, tuple[str, ...]]:
     absolute = path.startswith("/")
     parts = tuple(part for part in path.split("/") if part)
     for part in parts:
-        _component(part, "FTP path")
+        upload.path_component(part, "FTP path")
     return absolute, parts
 
 
 def _ftp_timeout(ftp: ftplib.FTP, deadline: float) -> float:
-    remaining = _remaining(deadline)
+    remaining = upload.remaining(deadline)
     ftp.timeout = remaining
     if ftp.sock is not None:
         ftp.sock.settimeout(remaining)
@@ -143,7 +85,7 @@ def _ftp_store(ftp: ftplib.FTP, name: str, source: BinaryIO, size: int, deadline
     data = ftp.transfercmd("STOR " + name)
     try:
         def send(block: bytes) -> None:
-            data.settimeout(_remaining(deadline))
+            data.settimeout(upload.remaining(deadline))
             data.sendall(block)
 
         _stream_exact(source, size, send, deadline)
@@ -161,9 +103,7 @@ def upload_ftp(source: Path, files: Files, options: Options, timeout: float) -> 
     in errors.
     """
     del source
-    deadline = _deadline(timeout)
-    if isinstance(files, FileQueue):
-        deadline = min(deadline, files.deadline)
+    deadline = upload.deadline(timeout, files)
     host = options.get("host")
     if not isinstance(host, str) or not host or any(c in host for c in "\r\n\x00"):
         raise ValueError("FTP host is required")
@@ -186,7 +126,7 @@ def upload_ftp(source: Path, files: Files, options: Options, timeout: float) -> 
 
     ftp = ftplib.FTP()
     try:
-        ftp.connect(host, port, timeout=_remaining(deadline))
+        ftp.connect(host, port, timeout=upload.remaining(deadline))
         _ftp_timeout(ftp, deadline)
         if password is None:
             ftp.login(user=user)
@@ -204,13 +144,13 @@ def upload_ftp(source: Path, files: Files, options: Options, timeout: float) -> 
         _ftp_timeout(ftp, deadline)
         ftp.voidcmd("TYPE I")
         made: set[tuple[str, ...]] = set()
-        for entry in _entries(files, deadline):
-            parts = _relative_parts(entry.relative)
+        for entry in upload.entries(files, deadline):
+            parts = upload.workload_parts(entry.relative)
             for depth in range(1, len(parts)):
                 if parts[:depth] not in made:
                     _ftp_make_directory(ftp, "/".join(parts[:depth]), deadline)
                     made.add(parts[:depth])
-            with _entry_file(entry)[0] as body:
+            with upload.entry_file(entry)[0] as body:
                 _ftp_store(ftp, "/".join(parts), body, entry.size, deadline)
     except ftplib.Error as exc:
         detail = str(exc)
@@ -236,7 +176,7 @@ def _drain_response(response: http.client.HTTPResponse, deadline: float, transpo
     while True:
         if response.isclosed():
             return
-        transport.settimeout(_remaining(deadline))
+        transport.settimeout(upload.remaining(deadline))
         block = response.read1(min(_CHUNK_BYTES, _MAX_RESPONSE_BYTES + 1 - total))
         if not block:
             return
@@ -251,9 +191,7 @@ def upload_http(source: Path, files: Files, options: Options, timeout: float) ->
     Redirects are rejected rather than followed.
     """
     del source
-    deadline = _deadline(timeout)
-    if isinstance(files, FileQueue):
-        deadline = min(deadline, files.deadline)
+    deadline = upload.deadline(timeout, files)
     raw_url = options.get("url")
     if not isinstance(raw_url, str) or not raw_url:
         raise ValueError("HTTP url is required")
@@ -270,18 +208,18 @@ def upload_http(source: Path, files: Files, options: Options, timeout: float) ->
         raise ValueError("HTTP url query and fragment are not allowed")
     if any(c in parsed.path for c in "\r\n\x00"):
         raise ValueError("malformed HTTP url path")
-    connection = http.client.HTTPConnection(parsed.hostname, port=port, timeout=_remaining(deadline))
+    connection = http.client.HTTPConnection(parsed.hostname, port=port, timeout=upload.remaining(deadline))
     try:
         connection.connect()
-        for entry in _entries(files, deadline):
+        for entry in upload.entries(files, deadline):
             if isinstance(files, FileQueue) and connection.sock is None:
                 raise ConnectionError("HTTP server closed the persistent upload connection")
-            parts = _relative_parts(entry.relative)
-            body, size = _entry_file(entry)
+            parts = upload.workload_parts(entry.relative)
+            body, size = upload.entry_file(entry)
             try:
-                connection.timeout = _remaining(deadline)
+                connection.timeout = upload.remaining(deadline)
                 if connection.sock is not None:
-                    connection.sock.settimeout(_remaining(deadline))
+                    connection.sock.settimeout(upload.remaining(deadline))
                 target = _http_target(parsed.path, parts)
                 connection.putrequest("PUT", target)
                 connection.putheader("Content-Length", str(size))
@@ -291,12 +229,12 @@ def upload_http(source: Path, files: Files, options: Options, timeout: float) ->
                 def send(block: bytes) -> None:
                     if connection.sock is None:
                         raise ConnectionError("HTTP connection closed during upload")
-                    connection.sock.settimeout(_remaining(deadline))
+                    connection.sock.settimeout(upload.remaining(deadline))
                     connection.send(block)
 
                 _stream_exact(body, size, send, deadline)
                 if connection.sock is not None:
-                    connection.sock.settimeout(_remaining(deadline))
+                    connection.sock.settimeout(upload.remaining(deadline))
                 transport = connection.sock
                 response = connection.getresponse()
                 status = response.status

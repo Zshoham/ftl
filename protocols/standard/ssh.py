@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-import math
 import os
 import re
 import shlex
@@ -13,9 +12,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ftlbench.api import FileQueue, Files, Options, stop_process
-from .net import _ready_batches, _relative_parts
 
-_STDERR_LIMIT = 64 * 1024
+from . import upload
+
 _STOP_GRACE_SECONDS = 0.25
 _SAFE_USER = re.compile(r"[A-Za-z0-9._-]+\Z")
 _SAFE_HOST = re.compile(r"[A-Za-z0-9._:%-]+\Z")
@@ -76,14 +75,6 @@ def _endpoint(options: Options) -> tuple[str, str, int, str, str | None, str]:
     return endpoint, remote_spec_host, port, known_hosts, identity_value, destination
 
 
-def _deadline(timeout: float) -> float:
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        raise ValueError("timeout must be a finite positive number")
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("timeout must be a finite positive number")
-    return time.monotonic() + timeout
-
-
 def _ssh_options(port: int, known_hosts: str, identity_file: str | None) -> list[str]:
     options = [
         "-o",
@@ -100,16 +91,6 @@ def _ssh_options(port: int, known_hosts: str, identity_file: str | None) -> list
     if identity_file is not None:
         options.extend(("-o", "IdentitiesOnly=yes", "-i", identity_file))
     return options
-
-
-def _read_stderr(stream: Any) -> str:
-    stream.seek(0)
-    data = stream.read(_STDERR_LIMIT + 1)
-    truncated = len(data) > _STDERR_LIMIT
-    text = data[:_STDERR_LIMIT].decode("utf-8", errors="replace").strip()
-    if truncated:
-        text += "\n[stderr truncated]"
-    return text
 
 
 def _run(
@@ -143,7 +124,7 @@ def _run(
             raise
 
         if return_code:
-            detail = _read_stderr(stderr)
+            detail = upload.read_stderr(stderr)
             for value in sensitive_values:
                 if value:
                     detail = detail.replace(value, "<redacted>")
@@ -158,7 +139,7 @@ def _prepare(
     if not isinstance(source, Path) or not source.is_dir():
         raise ValueError("source must be an existing directory")
     if deadline is None:
-        deadline = _deadline(timeout)
+        deadline = upload.deadline(timeout)
     endpoint, remote_spec_host, port, known_hosts, identity_file, destination = _endpoint(options)
     ssh_options = _ssh_options(port, known_hosts, identity_file)
     # The isolated comparison lab supplies /dev/null so host SSH configuration
@@ -183,7 +164,7 @@ def _stream_transport(source: Path, files: FileQueue, options: Options, timeout:
     """One foreground ControlMaster; slaves must never fall back to fresh SSH."""
     if not isinstance(source, Path) or not source.is_dir():
         raise ValueError("source must be an existing directory")
-    deadline = min(_deadline(timeout), files.deadline)
+    deadline = upload.deadline(timeout, files)
     endpoint, _, port, known_hosts, identity, _ = _endpoint(options)
     master_options = _ssh_options(port, known_hosts, identity)
     if "ssh_config" in options:
@@ -205,7 +186,7 @@ def _stream_transport(source: Path, files: FileQueue, options: Options, timeout:
             while not Path(control_path).exists():
                 status = master.poll()
                 if status is not None:
-                    detail = _read_stderr(stderr)
+                    detail = upload.read_stderr(stderr)
                     if identity:
                         detail = detail.replace(identity, "<redacted>")
                     raise RuntimeError(f"SSH transport failed with exit status {status}: {detail}")
@@ -230,9 +211,9 @@ def _upload_stream(source: Path, files: FileQueue, options: Options, timeout: fl
         leaf = PurePosixPath(destination).name
         if scp and not leaf:
             raise ValueError("SCP requires a dedicated destination directory, not /")
-        for ready in _ready_batches(files, deadline):
+        for ready in upload.ready_batches(files, deadline):
             for entry in ready:
-                _relative_parts(entry.relative)
+                upload.workload_parts(entry.relative)
             # Native tools take fixed inputs. Only stage this released batch;
             # arrivals during a command accumulate for the next invocation.
             # Keep hard-link staging on the workload filesystem, not /tmp.
